@@ -28,7 +28,7 @@ Press **`Ctrl + Space`** to start typing immediately.
 > **Status**: A native Windows TSF input method installer is available as an early preview and has not yet undergone extensive real-device testing. The Winget package manifest is currently awaiting review in `microsoft/winget-pkgs` (`winget install` is not yet available), so please install directly from GitHub Releases in the meantime.
 
 #### Option 1: Direct Installer Download
-1. Download **`cedryu-type-setup-x64.exe`** from the [v0.5.1 Release page](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.5.1) (Windows 10 / 11, 64-bit; installs to `C:\Program Files\CedryuType\` and automatically registers the Traditional Chinese TSF profile).
+1. Download **`cedryu-type-setup-x64.exe`** from the [v0.5.2 Release page](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.5.2) (Windows 10 / 11, 64-bit; installs to `C:\Program Files\CedryuType\` and automatically registers the Traditional Chinese TSF profile).
 2. Expected SHA-256: `CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D`
 3. Run the installer. Because this open-source build is not yet code-signed, Windows SmartScreen may display **"Windows protected your PC."** Verify the file came from the official GitHub Release (and match the SHA-256 above), then click **More info → Run anyway**.
 4. If **Cedryu Type** does not appear in the language bar right away, restart your target application or sign out and back in to Windows.
@@ -36,7 +36,7 @@ Press **`Ctrl + Space`** to start typing immediately.
 #### Option 2: Download & Verify via PowerShell
 ```powershell
 $out = "$env:TEMP\cedryu-type-setup-x64.exe"
-Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.1/cedryu-type-setup-x64.exe" -OutFile $out
+Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.2/cedryu-type-setup-x64.exe" -OutFile $out
 Get-FileHash $out -Algorithm SHA256
 # Expected SHA-256: CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D
 Start-Process $out -Verb RunAs -Wait
