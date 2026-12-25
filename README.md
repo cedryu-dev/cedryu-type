@@ -29,7 +29,7 @@ Press **`Ctrl + Space`** to start typing immediately.
 
 #### Option 1: Direct Installer Download
 1. Download **`cedryu-type-setup-x64.exe`** from the [v0.6.0 Release page](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.6.0) (Windows 10 / 11, 64-bit; installs to `C:\Program Files\CedryuType\` and automatically registers the Traditional Chinese TSF profile).
-2. Expected SHA-256: `6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D`
+2. Expected SHA-256: `EB3A35A2C690F5F8CF7D9DBA195E3CF53736304C9D799ECF6DF334E964CA8096`
 3. Run the installer. Because this open-source build is not yet code-signed, Windows SmartScreen may display **"Windows protected your PC."** Verify the file came from the official GitHub Release (and match the SHA-256 above), then click **More info → Run anyway**.
 4. If **Cedryu Type** does not appear in the language bar right away, restart your target application or sign out and back in to Windows.
 
@@ -38,7 +38,7 @@ Press **`Ctrl + Space`** to start typing immediately.
 $out = "$env:TEMP\cedryu-type-setup-x64.exe"
 Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.6.0/cedryu-type-setup-x64.exe" -OutFile $out
 Get-FileHash $out -Algorithm SHA256
-# Expected SHA-256: 6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D
+# Expected SHA-256: EB3A35A2C690F5F8CF7D9DBA195E3CF53736304C9D799ECF6DF334E964CA8096
 Start-Process $out -Verb RunAs -Wait
 ```
 

@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install
 
 ### 方式一：直接下載安裝檔
 1. 前往 [v0.6.0 Release 頁面](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.6.0) 下載 **`cedryu-type-setup-x64.exe`**（支援 Windows 10 / 11 64 位元；會安裝至 `C:\Program Files\CedryuType\` 並自動註冊繁體中文輸入法）。
-2. 預期 SHA-256：`6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D`
+2. 預期 SHA-256：`EB3A35A2C690F5F8CF7D9DBA195E3CF53736304C9D799ECF6DF334E964CA8096`
 3. 雙擊執行安裝檔。因為本開源安裝檔尚未進行程式碼簽章，若出現 **「Windows 已保護您的電腦」**（SmartScreen）提示，請先確認來源為官方 GitHub Release（並核對上方 SHA-256），再點選 **「其他資訊」→「仍要執行」**。
 4. 安裝完成後，若語言列沒有立即出現 **Cedryu Type**，請重開要輸入文字的應用程式，或登出後重新登入 Windows。
 
@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install
 $out = "$env:TEMP\cedryu-type-setup-x64.exe"
 Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.6.0/cedryu-type-setup-x64.exe" -OutFile $out
 Get-FileHash $out -Algorithm SHA256
-# 預期 SHA-256：6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D
+# 預期 SHA-256：EB3A35A2C690F5F8CF7D9DBA195E3CF53736304C9D799ECF6DF334E964CA8096
 Start-Process $out -Verb RunAs -Wait
 ~~~
 
