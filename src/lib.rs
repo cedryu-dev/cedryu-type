@@ -181,7 +181,6 @@ impl EnglishDict {
     }
 }
 
-/// 保護極常用的一聲二碼注音音節，避免被冷門英文縮寫搶判
 const ZHUYIN_PROTECTED_2LETTER: &[&str] = &[
     "ji", "su", "wu", "fu", "ru", "xu", "vu", "jo", "au", "qu",
     "al", "el", "cl", "dl", "sl", "xl", "ao", "ap", "ep", "sp",
@@ -297,6 +296,17 @@ fn is_complete_syllable_body(keys: &str) -> bool {
     let Some(p) = parse_bopomofo(keys) else { return false };
     if p.med.is_some() || p.fin.is_some() { return true; }
     matches!(p.init, Some('ㄓ' | 'ㄔ' | 'ㄕ' | 'ㄖ' | 'ㄗ' | 'ㄘ' | 'ㄙ'))
+}
+
+fn step_cursor(cur: usize, len: usize, forward: bool) -> (usize, bool) {
+    if len == 0 { return (0, false); }
+    if forward {
+        if cur + 1 < len { (cur + 1, false) } else { (0, true) }
+    } else if cur > 0 {
+        (cur - 1, false)
+    } else {
+        (len - 1, true)
+    }
 }
 
 struct Classifier {
@@ -426,6 +436,49 @@ impl ChewingBridge {
             && unsafe { chewing_cand_TotalChoice(self.ctx) > 0 && chewing_cand_CheckDone(self.ctx) == 0 }
     }
 
+    fn page_info(&self) -> (c_int, c_int, usize) {
+        if !self.is_selecting() { return (0, 0, 0); }
+        unsafe {
+            let total = chewing_cand_TotalChoice(self.ctx).max(0);
+            let per = chewing_cand_ChoicePerPage(self.ctx).max(1);
+            let total_pages = (total + per - 1) / per;
+            let cur_page = chewing_cand_CurrentPage(self.ctx).max(0);
+            let start = cur_page * per;
+            let page_len = (total - start).clamp(0, per) as usize;
+            (cur_page, total_pages, page_len)
+        }
+    }
+
+    fn page_next(&mut self) {
+        let (cur_page, total_pages, _) = self.page_info();
+        if total_pages <= 1 { return; }
+        unsafe {
+            chewing_handle_PageDown(self.ctx);
+            if chewing_cand_CurrentPage(self.ctx) == cur_page && cur_page + 1 >= total_pages {
+                while chewing_cand_CurrentPage(self.ctx) > 0 {
+                    let before = chewing_cand_CurrentPage(self.ctx);
+                    chewing_handle_PageUp(self.ctx);
+                    if chewing_cand_CurrentPage(self.ctx) == before { break; }
+                }
+            }
+        }
+    }
+
+    fn page_prev(&mut self) {
+        let (cur_page, total_pages, _) = self.page_info();
+        if total_pages <= 1 { return; }
+        unsafe {
+            chewing_handle_PageUp(self.ctx);
+            if chewing_cand_CurrentPage(self.ctx) == cur_page && cur_page == 0 {
+                while chewing_cand_CurrentPage(self.ctx) + 1 < total_pages {
+                    let before = chewing_cand_CurrentPage(self.ctx);
+                    chewing_handle_PageDown(self.ctx);
+                    if chewing_cand_CurrentPage(self.ctx) == before { break; }
+                }
+            }
+        }
+    }
+
     fn buffer_text(&self) -> String {
         if self.ctx.is_null() { return String::new(); }
         unsafe { self.take(chewing_buffer_String(self.ctx)) }
@@ -544,6 +597,7 @@ impl TokenCandidate {
 struct EngineOutput {
     handled: bool,
     cursor_pos: i32,
+    candidate_cursor: i32,
     commit_text: String,
     preedit_text: String,
     candidates: Vec<String>,
@@ -554,6 +608,7 @@ impl Default for EngineOutput {
         Self {
             handled: false,
             cursor_pos: -1,
+            candidate_cursor: 0,
             commit_text: String::new(),
             preedit_text: String::new(),
             candidates: Vec::new(),
@@ -571,6 +626,8 @@ pub struct CedryuSession {
     token: String,
     token_cands: Vec<TokenCandidate>,
     selecting_token_cands: bool,
+    token_cursor: usize,
+    chewing_cursor: usize,
     last_raw: String,
     last_lang: Option<InputLang>,
 }
@@ -586,6 +643,8 @@ impl CedryuSession {
             token: String::new(),
             token_cands: Vec::new(),
             selecting_token_cands: false,
+            token_cursor: 0,
+            chewing_cursor: 0,
             last_raw: String::new(),
             last_lang: None,
         }
@@ -595,6 +654,8 @@ impl CedryuSession {
         self.token.clear();
         self.token_cands.clear();
         self.selecting_token_cands = false;
+        self.token_cursor = 0;
+        self.chewing_cursor = 0;
         self.chewing.clear();
     }
 
@@ -656,21 +717,31 @@ impl CedryuSession {
         let cur_byte = char_to_byte(&buf, self.chewing.cursor_char_pos());
 
         if self.chewing.is_selecting() {
+            let candidates = self.chewing.page_candidates();
+            if candidates.is_empty() {
+                self.chewing_cursor = 0;
+            } else if self.chewing_cursor >= candidates.len() {
+                self.chewing_cursor = candidates.len() - 1;
+            }
             return EngineOutput {
                 handled: true,
                 cursor_pos: cur_byte as i32,
+                candidate_cursor: self.chewing_cursor as i32,
                 commit_text,
                 preedit_text: buf,
-                candidates: self.chewing.page_candidates(),
+                candidates,
             };
         }
+        self.chewing_cursor = 0;
 
         if self.token.is_empty() {
             self.token_cands.clear();
             self.selecting_token_cands = false;
+            self.token_cursor = 0;
             return EngineOutput {
                 handled: true,
                 cursor_pos: cur_byte as i32,
+                candidate_cursor: 0,
                 commit_text,
                 preedit_text: buf,
                 candidates: Vec::new(),
@@ -678,6 +749,14 @@ impl CedryuSession {
         }
 
         let (tok_view, candidates) = self.rebuild_token_candidates(cfg);
+        let cand_cursor = if self.selecting_token_cands && !candidates.is_empty() {
+            self.token_cursor = self.token_cursor.min(candidates.len() - 1);
+            self.token_cursor as i32
+        } else {
+            self.token_cursor = 0;
+            0
+        };
+
         let mut preedit = String::with_capacity(buf.len() + tok_view.len());
         preedit.push_str(&buf[..cur_byte]);
         preedit.push_str(&tok_view);
@@ -686,6 +765,7 @@ impl CedryuSession {
         EngineOutput {
             handled: true,
             cursor_pos: (cur_byte + tok_view.len()) as i32,
+            candidate_cursor: cand_cursor,
             commit_text,
             preedit_text: preedit,
             candidates,
@@ -695,6 +775,8 @@ impl CedryuSession {
     fn flush_all(&mut self, trailing: &str) -> EngineOutput {
         let cfg = current_config();
         self.selecting_token_cands = false;
+        self.token_cursor = 0;
+        self.chewing_cursor = 0;
         self.token_cands.clear();
         let mut commit = String::new();
         if !self.token.is_empty() {
@@ -725,6 +807,7 @@ impl CedryuSession {
     fn select_candidate(&mut self, local_idx: usize) -> EngineOutput {
         if self.chewing.is_selecting() {
             self.chewing.choose_in_page(local_idx);
+            self.chewing_cursor = 0;
             let commit = self.chewing.drain_commit();
             return self.render(commit);
         }
@@ -732,6 +815,7 @@ impl CedryuSession {
             let raw = std::mem::take(&mut self.token);
             self.token_cands.clear();
             self.selecting_token_cands = false;
+            self.token_cursor = 0;
             return match cand {
                 TokenCandidate::RawZhuyin(_) => {
                     if local_idx > 0 { self.clf.record(&raw, InputLang::Zhuyin); }
@@ -785,7 +869,7 @@ impl CedryuSession {
             return EngineOutput::default();
         }
 
-        // libchewing 候選窗開啟中
+        // 中文選字窗開啟中：方向鍵逐字移動（跨頁自動翻頁）、Enter/Space 確認、Tab 切詞組長度
         if self.chewing.is_selecting() {
             match kind {
                 0 => {
@@ -794,40 +878,85 @@ impl CedryuSession {
                     }
                     return self.render(String::new());
                 }
-                4 | 7 | 9 | 11 => unsafe { chewing_handle_PageDown(self.chewing.ctx); },
-                6 | 8 | 10 => unsafe { chewing_handle_PageUp(self.chewing.ctx); },
-                1 | 5 => unsafe { chewing_handle_Esc(self.chewing.ctx); },
-                2 => {
+                6 | 8 => { // Left / Up：上一個候選字
+                    let (_, total_pages, page_len) = self.chewing.page_info();
+                    let (next, wrapped) = step_cursor(self.chewing_cursor, page_len, false);
+                    if wrapped && total_pages > 1 {
+                        self.chewing.page_prev();
+                        let (_, _, new_len) = self.chewing.page_info();
+                        self.chewing_cursor = new_len.saturating_sub(1);
+                    } else {
+                        self.chewing_cursor = next;
+                    }
+                }
+                7 | 9 => { // Right / Down：下一個候選字
+                    let (_, total_pages, page_len) = self.chewing.page_info();
+                    let (next, wrapped) = step_cursor(self.chewing_cursor, page_len, true);
+                    if wrapped && total_pages > 1 {
+                        self.chewing.page_next();
+                        self.chewing_cursor = 0;
+                    } else {
+                        self.chewing_cursor = next;
+                    }
+                }
+                10 => { // PageUp
+                    self.chewing.page_prev();
+                    self.chewing_cursor = 0;
+                }
+                11 => { // PageDown
+                    self.chewing.page_next();
+                    self.chewing_cursor = 0;
+                }
+                3 => { // Tab：切換詞組長度（如 2 字詞 <-> 單字）
+                    unsafe { chewing_handle_Down(self.chewing.ctx); }
+                    self.chewing_cursor = 0;
+                }
+                2 | 4 => { // Enter / Space：確認目前反白候選字
+                    return self.select_candidate(self.chewing_cursor);
+                }
+                1 | 5 => { // BackSpace / Esc：關閉選字窗
                     unsafe { chewing_handle_Esc(self.chewing.ctx); }
-                    return self.flush_all("");
+                    self.chewing_cursor = 0;
                 }
                 _ => {}
             }
             return self.render(String::new());
         }
 
-        // 英文補全／快捷詞選單開啟中（按 ↓ 進入後可用 1~9 選取）
+        // 英文補全／快捷詞選單開啟中：方向鍵逐項移動、Enter/Space/Tab 確認
         if self.selecting_token_cands && !self.token_cands.is_empty() {
+            let len = self.token_cands.len();
             match kind {
                 0 => {
                     if let Some(ch @ '1'..='9') = char::from_u32(cp) {
                         let idx = (ch as u8 - b'1') as usize;
-                        if idx < self.token_cands.len() {
+                        if idx < len {
                             return self.select_candidate(idx);
                         }
                     }
                     self.selecting_token_cands = false;
+                    self.token_cursor = 0;
                 }
-                5 => {
-                    self.selecting_token_cands = false;
+                6 | 8 => { // Left / Up
+                    self.token_cursor = step_cursor(self.token_cursor, len, false).0;
                     return self.render(String::new());
                 }
-                2 => {
-                    let target = if self.token_cands.len() > 1 { 1 } else { 0 };
+                7 | 9 => { // Right / Down
+                    self.token_cursor = step_cursor(self.token_cursor, len, true).0;
+                    return self.render(String::new());
+                }
+                2 | 3 | 4 => { // Enter / Tab / Space
+                    let target = self.token_cursor.min(len - 1);
                     return self.select_candidate(target);
+                }
+                5 => { // Escape
+                    self.selecting_token_cands = false;
+                    self.token_cursor = 0;
+                    return self.render(String::new());
                 }
                 _ => {
                     self.selecting_token_cands = false;
+                    self.token_cursor = 0;
                 }
             }
         }
@@ -854,7 +983,6 @@ impl CedryuSession {
             3 => { // Tab：精準展開快捷詞 → 英文補全 → 翻轉中英並學習
                 if !self.token.is_empty() {
                     if cfg.enable_autocomplete {
-                        // 1) 精準命中自訂快捷詞直接展開
                         if let Some((_, val)) = find_snippets(&self.token, 1).into_iter().find(|(k, _)| k == &self.token.to_ascii_lowercase()) {
                             self.token.clear();
                             self.token_cands.clear();
@@ -862,14 +990,12 @@ impl CedryuSession {
                             c.push_str(&val);
                             return EngineOutput { handled: true, commit_text: c, ..Default::default() };
                         }
-                        // 2) 非合法注音（純英文）且有自動補全候選：一鍵補全最常用詞
                         if parse_bopomofo(&self.token).is_none() {
                             if let Some(idx) = self.token_cands.iter().position(|c| matches!(c, TokenCandidate::Snippet(_) | TokenCandidate::Completion(_))) {
                                 return self.select_candidate(idx);
                             }
                         }
                     }
-                    // 3) 歧義字強制翻轉語言並寫入偏好
                     let cur = self.clf.classify(&self.token, true, cfg);
                     let flipped = if cur == InputLang::English { InputLang::Zhuyin } else { InputLang::English };
                     let raw = std::mem::take(&mut self.token);
@@ -921,6 +1047,7 @@ impl CedryuSession {
                     self.token.clear();
                     self.token_cands.clear();
                     self.selecting_token_cands = false;
+                    self.token_cursor = 0;
                     return self.render(String::new());
                 }
                 if self.chewing.has_buffer() {
@@ -929,27 +1056,29 @@ impl CedryuSession {
                 }
                 EngineOutput::default()
             }
-            6 => { // Left
+            6 => { // Left：句中移動游標
                 if self.token.is_empty() && self.chewing.has_buffer() {
                     unsafe { chewing_handle_Left(self.chewing.ctx); }
                     return self.render(String::new());
                 }
                 EngineOutput::default()
             }
-            7 => { // Right
+            7 => { // Right：句中移動游標
                 if self.token.is_empty() && self.chewing.has_buffer() {
                     unsafe { chewing_handle_Right(self.chewing.ctx); }
                     return self.render(String::new());
                 }
                 EngineOutput::default()
             }
-            9 => { // Down：開啟中文候選窗，或進入英文補全／快捷詞數字選單
+            9 => { // Down：開啟中文選字窗，或進入英文補全／快捷詞方向鍵選單
                 if !self.token.is_empty() && self.token_cands.len() > 1 {
                     self.selecting_token_cands = true;
+                    self.token_cursor = 1;
                     return self.render(String::new());
                 }
                 if self.token.is_empty() && self.chewing.has_buffer() {
                     unsafe { chewing_handle_Down(self.chewing.ctx); }
+                    self.chewing_cursor = 0;
                     return self.render(String::new());
                 }
                 EngineOutput::default()
@@ -987,6 +1116,7 @@ impl CedryuSession {
 pub struct CedryuOutput {
     pub handled: bool,
     pub cursor_pos: i32,
+    pub candidate_cursor: i32,
     pub commit_text: *mut c_char,
     pub preedit_text: *mut c_char,
     pub candidates: *mut *mut c_char,
@@ -1014,6 +1144,7 @@ fn into_c_output(out: EngineOutput) -> *mut CedryuOutput {
     Box::into_raw(Box::new(CedryuOutput {
         handled: out.handled,
         cursor_pos: out.cursor_pos,
+        candidate_cursor: out.candidate_cursor,
         commit_text: to_cstr(out.commit_text),
         preedit_text: to_cstr(out.preedit_text),
         candidates,
@@ -1122,5 +1253,13 @@ mod tests {
         cfg.auto_switch_english = false;
         assert_eq!(clf.classify("hello", true, cfg), InputLang::Zhuyin);
         assert_eq!(clf.classify("Hello", true, cfg), InputLang::English);
+    }
+
+    #[test]
+    fn test_arrow_cursor_stepping() {
+        assert_eq!(step_cursor(0, 5, true), (1, false));
+        assert_eq!(step_cursor(4, 5, true), (0, true));
+        assert_eq!(step_cursor(0, 5, false), (4, true));
+        assert_eq!(step_cursor(3, 5, false), (2, false));
     }
 }

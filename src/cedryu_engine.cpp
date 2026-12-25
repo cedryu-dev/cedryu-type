@@ -106,13 +106,18 @@ void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factor
                 selKeys.emplace_back(static_cast<fcitx::KeySym>(FcitxKey_1 + i));
             }
             list->setSelectionKey(selKeys);
+            size_t added = 0;
             for (size_t i = 0; i < out->candidate_count; ++i) {
                 if (out->candidates[i] && out->candidates[i][0] != '\0') {
                     list->append(std::make_unique<CedryuCandidateWord>(
                         out->candidates[i], i, factory, clamped));
+                    ++added;
                 }
             }
-            list->setGlobalCursorIndex(0);
+            int highlight = (added > 0 && out->candidate_cursor >= 0)
+                                ? std::min(out->candidate_cursor, static_cast<int>(added - 1))
+                                : 0;
+            list->setGlobalCursorIndex(highlight);
             panel.setCandidateList(std::move(list));
         }
     }

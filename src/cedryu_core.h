@@ -41,6 +41,7 @@ typedef struct CedryuSession CedryuSession;
 typedef struct CedryuOutput {
     bool handled;
     int32_t cursor_pos;
+    int32_t candidate_cursor;
     char *commit_text;
     char *preedit_text;
     char **candidates;
