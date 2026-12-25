@@ -779,7 +779,7 @@ public:
         ReleaseDC(hwnd_, hdc);
 
         int w = sz.cx + scale(20);
-        int h = std::max(scale(26), sz.cy + scale(10));
+        int h = std::max(scale(26), static_cast<int>(sz.cy) + scale(10));
         int ax = (anchorScreen.left + anchorScreen.right) / 2;
         int x = ax - w / 2;
         int y = preferAbove ? (anchorScreen.top - h - scale(6)) : (anchorScreen.bottom + scale(6));
@@ -1593,7 +1593,7 @@ private:
                                           static_cast<int>(item_tags_[i].size()), &szTag);
                     SelectObject(canvas_.dc(), old);
                     int bW = szTag.cx + scale(12);
-                    int bH = std::min(static_cast<int>(irc.bottom - irc.top) - scale(10), szTag.cy + scale(4));
+                    int bH = std::min(static_cast<int>(irc.bottom - irc.top) - scale(10), static_cast<int>(szTag.cy) + scale(4));
                     RECT bRc{ leftX, (irc.top + irc.bottom - bH) / 2,
                               leftX + bW, (irc.top + irc.bottom + bH) / 2 };
                     uint8_t br, bg, bb, ba, tr, tg, tb;
@@ -1611,7 +1611,7 @@ private:
                     GetTextExtentPoint32W(canvas_.dc(), item_previews_[i].c_str(),
                                           static_cast<int>(item_previews_[i].size()), &szPrev);
                     SelectObject(canvas_.dc(), old);
-                    int maxPrevW = std::max(scale(48), (irc.right - leftX) / 2 - scale(8));
+                    int maxPrevW = std::max(scale(48), (static_cast<int>(irc.right) - leftX) / 2 - scale(8));
                     int pW = std::min(static_cast<int>(szPrev.cx) + scale(4), maxPrevW);
                     RECT pRc{ rightLimit - pW, irc.top, rightLimit, irc.bottom };
                     canvas_.draw_text(small_font_, item_previews_[i], pRc,
@@ -1701,7 +1701,7 @@ private:
                                                   static_cast<int>(item_tags_[i].size()), &szCmt);
                             SelectObject(canvas_.dc(), old);
                             int badgeW = szCmt.cx + scale(12);
-                            int badgeH = std::min(static_cast<int>(irc.bottom - irc.top) - scale(8), szCmt.cy + scale(4));
+                            int badgeH = std::min(static_cast<int>(irc.bottom - irc.top) - scale(8), static_cast<int>(szCmt.cy) + scale(4));
                             RECT badgeRc{ rightLimit - badgeW, (irc.top + irc.bottom - badgeH) / 2,
                                           rightLimit, (irc.top + irc.bottom + badgeH) / 2 };
                             if (dark_) canvas_.fill_round_rect(badgeRc, static_cast<float>(scale(4)), 255, 255, 255, 22);
