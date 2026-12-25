@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+# Copyright 2026 Cedryu Type Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+
+REPO_URL="${CEDRYU_REPO_URL:-https://github.com/cedryu-dev/cedryu-type}"
+RAW_INSTALL_URL="https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install.sh"
+CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/cedryu-type"
+FCITX_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5"
+PROFILE_FILE="${FCITX_DIR}/profile"
+
+ensure_cfg_dir() {
+    mkdir -p "${CFG_DIR}"
+    if [ ! -f "${CFG_DIR}/snippets.tsv" ]; then
+        cat <<'SAMPLE_EOF' > "${CFG_DIR}/snippets.tsv"
+# Cedryu Type 自訂快捷詞庫（格式：觸發詞<Tab>展開內容）
+# 儲存後會自動重新載入，輸入觸發詞後按 Tab 即可展開
+sig	Best regards, Cedryu
+shrug	¯\_(ツ)_/¯
+arr	→
+SAMPLE_EOF
+    fi
+}
+
+reload_fcitx() {
+    if command -v fcitx5-remote >/dev/null 2>&1 && fcitx5-remote --check >/dev/null 2>&1; then
+        fcitx5-remote -r >/dev/null 2>&1 || true
+    fi
+}
+
+restart_fcitx() {
+    if [ -n "${DISPLAY:-}" ] \vert{}\vert{} [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        if command -v fcitx5 >/dev/null 2>&1; then
+            nohup fcitx5 -rd >/dev/null 2>&1 &
+            sleep 0.5
+        fi
+    fi
+}
+
+cmd_gui() {
+    if command -v cedryu-settings >/dev/null 2>&1; then
+        nohup cedryu-settings >/dev/null 2>&1 &
+    elif command -v fcitx5-configtool >/dev/null 2>&1; then
+        nohup fcitx5-configtool >/dev/null 2>&1 &
+    else
+        echo "找不到 cedryu-settings，請重新執行 install.sh。" >&2
+        exit 1
+    fi
+}
+
+cmd_enable() {
+    mkdir -p "${FCITX_DIR}"
+    if command -v fcitx5-remote >/dev/null 2>&1 && fcitx5-remote --check >/dev/null 2>&1; then
+        fcitx5-remote -e >/dev/null 2>&1 || true
+        sleep 0.4
+    fi
+
+    python3 - "${PROFILE_FILE}" <<'PY_EOF'
+import re
+import shutil
+import sys
+from pathlib import Path
+
+profile = Path(sys.argv[1])
+default_profile = """[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=keyboard-us
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=cedryu-type
+Layout=
+
+[GroupOrder]
+0=Default
+"""
+
+if not profile.exists():
+    profile.write_text(default_profile, encoding="utf-8")
+    print("✅ 已建立 Fcitx 5 設定並自動加入 Cedryu Type。")
+    sys.exit(0)
+
+text = profile.read_text(encoding="utf-8")
+if re.search(r"(?m)^Name=cedryu-type\s*$", text):
+    print("✅ Cedryu Type 已在 Fcitx 5 輸入法清單中。")
+    sys.exit(0)
+
+shutil.copy2(profile, profile.with_suffix(".bak"))
+indices = [int(m.group(1)) for m in re.finditer(r"(?m)^\[Groups/0/Items/(\d+)\]\s*$", text)]
+next_idx = (max(indices) + 1) if indices else 0
+block = f"\n[Groups/0/Items/{next_idx}]\nName=cedryu-type\nLayout=\n"
+
+order_match = re.search(r"(?m)^[GroupOrder]", text)
+if order_match:
+    pos = order_match.start()
+    updated = text[:pos].rstrip() + "\n" + block + "\n" + text[pos:]
+else:
+    updated = text.rstrip() + "\n" + block
+
+profile.write_text(updated, encoding="utf-8")
+print(f"✅ 已將 Cedryu Type 自動加入 Fcitx 5（備份於 {profile.with_suffix('.bak')}）。")
+PY_EOF
+
+    # 讓圖示優先顯示自訂 SVG（關閉純文字圖示）
+    UI_CONF="${FCITX_DIR}/conf/classicui.conf"
+    mkdir -p "${FCITX_DIR}/conf"
+    if [ -f "${UI_CONF}" ]; then
+        if grep -q '^PreferTextIcon=' "${UI_CONF}"; then
+            sed -i 's/^PreferTextIcon=.*/PreferTextIcon=False/' "${UI_CONF}"
+        else
+            echo "PreferTextIcon=False" >> "${UI_CONF}"
+        fi
+    fi
+
+    restart_fcitx
+}
+
+edit_file() {
+    local target="$1"
+    if [ -n "${VISUAL:-}" ]; then
+        "${VISUAL}" "${target}"
+    elif [ -n "${EDITOR:-}" ]; then
+        "${EDITOR}" "${target}"
+    elif [ -t 0 ] && command -v nano >/dev/null 2>&1; then
+        nano "${target}"
+    elif command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "${target}" >/dev/null 2>&1 &
+    else
+        vi "${target}"
+    fi
+    reload_fcitx
+    echo "✅ 已同步重新載入設定。"
+}
+
+cmd_snippets() {
+    ensure_cfg_dir
+    edit_file "${CFG_DIR}/snippets.tsv"
+}
+
+cmd_words() {
+    ensure_cfg_dir
+    touch "${CFG_DIR}/user_words.tsv"
+    edit_file "${CFG_DIR}/user_words.tsv"
+}
+
+cmd_reset_learning() {
+    rm -f "${CFG_DIR}/user_prefs.tsv" "${CFG_DIR}/user_words.tsv"
+    reload_fcitx
+    echo "✅ 已重設 Tab 語言學習與個人英文詞彙紀錄。"
+}
+
+cmd_doctor() {
+    echo "=== Cedryu Type 狀態檢查 ==="
+    local libdir prefix
+    libdir="$(pkg-config --variable=libdir Fcitx5Core 2>/dev/null || echo /usr/lib)"
+    prefix="$(pkg-config --variable=prefix Fcitx5Core 2>/dev/null || echo /usr)"
+
+    if [ -f "${libdir}/fcitx5/cedryu_type.so" ] || [ -f "/usr/lib/x86_64-linux-gnu/fcitx5/cedryu_type.so" ] || [ -f "/usr/lib64/fcitx5/cedryu_type.so" ]; then
+        echo "✅ 核心模組已安裝"
+    else
+        echo "❌ 找不到 cedryu_type.so（請重新執行 install.sh）"
+    fi
+
+    if [ -f "${prefix}/share/fcitx5/inputmethod/cedryu-type.conf" ]; then
+        echo "✅ 輸入法設定檔已安裝"
+    else
+        echo "❌ 找不到 cedryu-type.conf"
+    fi
+
+    if command -v fcitx5-remote >/dev/null 2>&1 && fcitx5-remote --check >/dev/null 2>&1; then
+        echo "✅ Fcitx 5 正在背景執行"
+    else
+        echo "⚠️  Fcitx 5 尚未啟動（請執行 fcitx5 -d 或重新登入）"
+    fi
+
+    if [ -f "${PROFILE_FILE}" ] && grep -q '^Name=cedryu-type$' "${PROFILE_FILE}"; then
+        echo "✅ 已加入 Fcitx 5 輸入法清單（按 Ctrl + Space 切換）"
+    else
+        echo "⚠️  尚未加入 Fcitx 5 清單（請執行：cedryu-ctl enable）"
+    fi
+
+    if [ -f "${CFG_DIR}/snippets.tsv" ]; then
+        local sc
+        sc="$(grep -cvE '^\s*(#|$)' "${CFG_DIR}/snippets.tsv" 2>/dev/null || true)"
+        echo "ℹ️  自訂快捷詞數量：${sc}（${CFG_DIR}/snippets.tsv）"
+    fi
+    if [ -f "${CFG_DIR}/user_words.tsv" ]; then
+        local wc
+        wc="$(grep -cvE '^\s*(#|$)' "${CFG_DIR}/user_words.tsv" 2>/dev/null || true)"
+        echo "ℹ️  已自動學習英文詞數：${wc}（${CFG_DIR}/user_words.tsv）"
+    fi
+}
+
+cmd_update() {
+    echo "正在從 GitHub 取得最新版 Cedryu Type..."
+    curl -fsSL "${RAW_INSTALL_URL}" | bash
+}
+
+cmd_uninstall() {
+    local prefix libdir icon_dir sudo_cmd=""
+    [ "$(id -u)" -ne 0 ] && sudo_cmd="sudo"
+    prefix="$(pkg-config --variable=prefix Fcitx5Core 2>/dev/null || echo /usr)"
+    libdir="$(pkg-config --variable=libdir Fcitx5Core 2>/dev/null || echo /usr/lib)"
+    icon_dir="${prefix}/share/icons/hicolor/scalable/apps"
+
+    ${sudo_cmd} rm -f \
+        "${libdir}/fcitx5/cedryu_type.so" \
+        "/usr/lib/fcitx5/cedryu_type.so" \
+        "/usr/lib64/fcitx5/cedryu_type.so" \
+        "/usr/lib/x86_64-linux-gnu/fcitx5/cedryu_type.so" \
+        "${prefix}/share/fcitx5/addon/cedryu_type.conf" \
+        "${prefix}/share/fcitx5/inputmethod/cedryu-type.conf" \
+        "${icon_dir}/fcitx-cedryu-type.svg" \
+        "${icon_dir}/org.fcitx.Fcitx5.fcitx-cedryu-type.svg" \
+        "${prefix}/share/applications/cedryu-type-settings.desktop" \
+        "${prefix}/bin/cedryu-ctl" \
+        "${prefix}/bin/cedryu-settings"
+    restart_fcitx
+    echo "✅ 已完整移除 Cedryu Type（個人設定保留於 ${CFG_DIR}）。"
+}
+
+show_menu() {
+    echo "=============================="
+    echo "   Cedryu Type 管理與設定中心"
+    echo "=============================="
+    echo " 1) 開啟圖形設定頁 (fcitx5-configtool)"
+    echo " 2) 編輯自訂快捷詞庫 (snippets.tsv)"
+    echo " 3) 編輯個人英文詞彙 (user_words.tsv)"
+    echo " 4) 自動加入並啟用 Fcitx 5"
+    echo " 5) 系統狀態與健康檢查"
+    echo " 6) 重設個人學習紀錄"
+    echo " 7) 一鍵更新到最新版"
+    echo " 8) 完整移除 Cedryu Type"
+    echo " 0) 離開"
+    echo "------------------------------"
+    read -rp "請輸入選項 [0-8]: " choice
+    case "${choice}" in
+        1) cmd_gui ;;
+        2) cmd_snippets ;;
+        3) cmd_words ;;
+        4) cmd_enable ;;
+        5) cmd_doctor ;;
+        6) cmd_reset_learning ;;
+        7) cmd_update ;;
+        8) cmd_uninstall ;;
+        0) exit 0 ;;
+        *) echo "無效選項。" >&2; exit 1 ;;
+    esac
+}
+
+case "${1:-}" in
+    "")
+        if [ -t 0 ]; then show_menu; else cmd_gui; fi
+        ;;
+    gui|config|settings) cmd_gui ;;
+    enable) cmd_enable ;;
+    snippets) cmd_snippets ;;
+    words) cmd_words ;;
+    doctor|status) cmd_doctor ;;
+    reset-learning) cmd_reset_learning ;;
+    update) cmd_update ;;
+    uninstall) cmd_uninstall ;;
+    -h|--help|help)
+        echo "用法：cedryu-ctl [gui|enable|snippets|words|doctor|reset-learning|update|uninstall]"
+        ;;
+    *)
+        echo "未知指令：$1（執行 cedryu-ctl --help 查看用法）" >&2
+        exit 1
+        ;;
+esac

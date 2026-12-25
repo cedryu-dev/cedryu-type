@@ -1,0 +1,1186 @@
+#!/usr/bin/python3
+# Copyright 2026 Cedryu Type Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+XDG_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+FCITX_CONF = XDG_CONFIG / "fcitx5" / "conf" / "cedryu_type.conf"
+FCITX_PROFILE = XDG_CONFIG / "fcitx5" / "profile"
+CEDRYU_DIR = XDG_CONFIG / "cedryu-type"
+SNIPPETS_FILE = CEDRYU_DIR / "snippets.tsv"
+WORDS_FILE = CEDRYU_DIR / "user_words.tsv"
+PREFS_FILE = CEDRYU_DIR / "user_prefs.tsv"
+
+DEFAULTS = {
+    "AutoSwitchEnglish": True,
+    "EnableAutocomplete": True,
+    "EnableTypoCorrection": True,
+    "AutoSpaceZhEn": False,
+    "EnableQuickPunctuation": True,
+    "CandidatePageSize": 9,
+    "FeedbackThreshold": 2,
+}
+
+SWITCH_ITEMS = [
+    (
+        "AutoSwitchEnglish",
+        "免按 Shift 自動切換英文",
+        "打英文單字時自動辨識並無縫切回中文，不用手動切換輸入法",
+    ),
+    (
+        "EnableAutocomplete",
+        "英文自動補全與快捷詞（Tab）",
+        "輸入前綴（如 pyth）或快捷詞（如 sig）時按 Tab 一鍵補全／展開",
+    ),
+    (
+        "EnableTypoCorrection",
+        "英文拼字自動糾錯（Tab）",
+        "自動偵測打錯字母的英文（如 pyhton → python）並於候選列提示",
+    ),
+    (
+        "AutoSpaceZhEn",
+        "中英混排自動補空白（盤古之白）",
+        "在中文與英文交界處自動加上半形空白（例如：我用 linux 很好用）",
+    ),
+    (
+        "EnableQuickPunctuation",
+        "Ctrl + 符號快速全形標點",
+        "按 Ctrl + , . ; : ? ! ' [ ] 直接輸出對應的全形中文標點",
+    ),
+]
+
+SPIN_ITEMS = [
+    (
+        "CandidatePageSize",
+        "每頁候選字數",
+        "候選窗單頁顯示字數（支援方向鍵逐字選取與自動翻頁）",
+        5,
+        9,
+    ),
+    (
+        "FeedbackThreshold",
+        "Tab 記憶學習門檻",
+        "對歧義詞按幾次 Tab 翻轉語言後，記住為你的優先習慣",
+        1,
+        5,
+    ),
+]
+
+
+def load_ini():
+    cfg = dict(DEFAULTS)
+    if not FCITX_CONF.exists():
+        return cfg
+    for line in FCITX_CONF.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k not in DEFAULTS:
+            continue
+        if isinstance(DEFAULTS[k], bool):
+            cfg[k] = v.lower() in ("true", "1", "yes")
+        else:
+            try:
+                cfg[k] = int(v)
+            except ValueError:
+                pass
+    cfg["CandidatePageSize"] = max(5, min(9, int(cfg["CandidatePageSize"])))
+    cfg["FeedbackThreshold"] = max(1, min(5, int(cfg["FeedbackThreshold"])))
+    return cfg
+
+
+def save_ini(cfg):
+    FCITX_CONF.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# Cedryu Type 設定檔（由 Cedryu Type 專屬設定視窗自動維護）",
+        f"AutoSwitchEnglish={'True' if cfg['AutoSwitchEnglish'] else 'False'}",
+        f"EnableAutocomplete={'True' if cfg['EnableAutocomplete'] else 'False'}",
+        f"EnableTypoCorrection={'True' if cfg['EnableTypoCorrection'] else 'False'}",
+        f"AutoSpaceZhEn={'True' if cfg['AutoSpaceZhEn'] else 'False'}",
+        f"EnableQuickPunctuation={'True' if cfg['EnableQuickPunctuation'] else 'False'}",
+        f"CandidatePageSize={int(cfg['CandidatePageSize'])}",
+        f"FeedbackThreshold={int(cfg['FeedbackThreshold'])}",
+        "",
+    ]
+    FCITX_CONF.write_text("\n".join(lines), encoding="utf-8")
+
+
+def reload_fcitx(full_restart=False):
+    if full_restart:
+        if shutil.which("fcitx5"):
+            subprocess.Popen(
+                ["fcitx5", "-rd"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        return True
+    if shutil.which("fcitx5-remote"):
+        chk = subprocess.run(
+            ["fcitx5-remote", "--check"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if chk.returncode == 0:
+            subprocess.run(
+                ["fcitx5-remote", "-r"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+    return False
+
+
+def get_status_text(gtk_ver):
+    running = (
+        shutil.which("fcitx5-remote") is not None
+        and subprocess.run(
+            ["fcitx5-remote", "--check"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+        == 0
+    )
+    enabled = (
+        FCITX_PROFILE.exists()
+        and "Name=cedryu-type"
+        in FCITX_PROFILE.read_text(encoding="utf-8", errors="ignore")
+    )
+    tag = f"[GTK {gtk_ver}]"
+    if running and enabled:
+        return f"✅ {tag} Fcitx 5 運作中・已啟用（Ctrl + Space 切換）"
+    if running:
+        return f"⚠️ {tag} Fcitx 5 運作中，但尚未加入 Cedryu Type"
+    return f"⚠️ {tag} Fcitx 5 尚未啟動"
+
+
+def ensure_snippets():
+    CEDRYU_DIR.mkdir(parents=True, exist_ok=True)
+    if not SNIPPETS_FILE.exists():
+        SNIPPETS_FILE.write_text(
+            "# Cedryu Type 自訂快捷詞庫（格式：觸發詞<Tab>展開內容）\n"
+            "sig\tBest regards, Cedryu\n"
+            "shrug\t¯\\_(ツ)_/¯\n"
+            "arr\t→\n",
+            encoding="utf-8",
+        )
+
+
+def load_snippets():
+    ensure_snippets()
+    rows = []
+    for line in SNIPPETS_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "\t" not in s:
+            continue
+        trig, val = s.split("\t", 1)
+        trig = trig.strip()
+        if trig and val:
+            rows.append((trig, val))
+    return rows
+
+
+def save_snippets(rows):
+    CEDRYU_DIR.mkdir(parents=True, exist_ok=True)
+    lines = ["# Cedryu Type 自訂快捷詞庫（格式：觸發詞<Tab>展開內容）"]
+    for trig, val in rows:
+        clean_val = val.replace("\n", "\\n")
+        lines.append(f"{trig.strip().lower()}\t{clean_val}")
+    SNIPPETS_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def load_words():
+    if not WORDS_FILE.exists():
+        return []
+    rows = []
+    for line in WORDS_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "\t" not in s:
+            continue
+        w, cnt = s.split("\t", 1)
+        rows.append((w.strip(), cnt.strip()))
+    return rows
+
+
+def save_words(rows):
+    CEDRYU_DIR.mkdir(parents=True, exist_ok=True)
+    lines = ["# Cedryu Type 自動學習的個人英文詞彙"]
+    for w, cnt in rows:
+        lines.append(f"{w}\t{cnt}")
+    WORDS_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def clear_learning_files():
+    for p in (WORDS_FILE, PREFS_FILE):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+    reload_fcitx(full_restart=True)
+
+
+def open_fcitx_config():
+    if shutil.which("fcitx5-configtool"):
+        subprocess.Popen(
+            ["fcitx5-configtool"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def run_enable_fcitx():
+    if shutil.which("cedryu-ctl"):
+        subprocess.run(["cedryu-ctl", "enable"], check=False)
+    else:
+        reload_fcitx(full_restart=True)
+
+
+def select_gtk(argv):
+    prefer = os.environ.get("CEDRYU_GTK", "").strip()
+    if "--gtk3" in argv:
+        prefer = "3"
+    elif "--gtk4" in argv:
+        prefer = "4"
+
+    if prefer == "3":
+        order = ("3.0",)
+    elif prefer == "4":
+        order = ("4.0",)
+    else:
+        order = ("4.0", "3.0")
+
+    import gi
+
+    last_err = None
+    for ver in order:
+        try:
+            gi.require_version("Gtk", ver)
+            gi.require_version("Gdk", ver)
+            from gi.repository import Gdk, GLib, Gtk
+
+            return int(ver[0]), Gdk, GLib, Gtk
+        except Exception as exc:
+            last_err = exc
+    raise RuntimeError(
+        f"無法載入 GTK 4 或 GTK 3 介面：{last_err}\n"
+        "請安裝 python3-gi 與 gir1.2-gtk-4.0（或 gir1.2-gtk-3.0）。"
+    )
+
+
+# ==================== GTK 4 原生介面 ====================
+def run_gtk4(Gdk, GLib, Gtk):
+    CSS_STR = """
+    .card-list {
+        border-radius: 12px;
+        border: 1px solid alpha(currentColor, 0.14);
+    }
+    .section-title {
+        font-weight: 700;
+        font-size: 13px;
+        opacity: 0.78;
+    }
+    .dim-desc {
+        font-size: 11px;
+        opacity: 0.68;
+    }
+    .mono-tag {
+        font-family: monospace;
+        font-weight: 700;
+    }
+    """
+
+    class CedryuWindow4(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Cedryu Type 設定")
+            self.set_default_size(620, 580)
+            Gtk.Window.set_default_icon_name("fcitx-cedryu-type")
+
+            self.cfg = load_ini()
+            self._switches = {}
+            self._spins = {}
+            self._loading = True
+            self._status_timer = None
+
+            self._apply_css()
+
+            header = Gtk.HeaderBar()
+            header.set_show_title_buttons(True)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+            self.stack.set_transition_duration(180)
+            self.stack.set_vexpand(True)
+
+            switcher = Gtk.StackSwitcher()
+            switcher.set_stack(self.stack)
+            header.set_title_widget(switcher)
+            self.set_titlebar(header)
+
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.set_child(root)
+
+            self.stack.add_titled(self._build_general_page(), "general", "智慧設定")
+            self.stack.add_titled(self._build_snippets_page(), "snippets", "快捷詞庫")
+            self.stack.add_titled(self._build_vocab_page(), "vocab", "個人詞庫")
+            root.append(self.stack)
+
+            root.append(Gtk.Separator())
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            bar.set_margin_start(16)
+            bar.set_margin_end(16)
+            bar.set_margin_top(8)
+            bar.set_margin_bottom(10)
+
+            self.status_label = Gtk.Label(xalign=0)
+            self.status_label.set_hexpand(True)
+            self._refresh_status_badge()
+            bar.append(self.status_label)
+
+            btn_fcitx = Gtk.Button(label="Fcitx 5 總設定")
+            btn_fcitx.set_tooltip_text("開啟 Fcitx 5 系統設定（更換主題、切換熱鍵）")
+            btn_fcitx.connect("clicked", lambda *_: open_fcitx_config())
+            bar.append(btn_fcitx)
+
+            root.append(bar)
+            self._loading = False
+
+        def _apply_css(self):
+            provider = Gtk.CssProvider()
+            if hasattr(provider, "load_from_string"):
+                provider.load_from_string(CSS_STR)
+            else:
+                provider.load_from_data(CSS_STR.encode("utf-8"))
+            display = Gdk.Display.get_default()
+            if display is not None:
+                Gtk.StyleContext.add_provider_for_display(
+                    display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+                )
+
+        def _flash_status(self, msg):
+            self.status_label.set_text(msg)
+            if self._status_timer is not None:
+                GLib.source_remove(self._status_timer)
+            self._status_timer = GLib.timeout_add_seconds(3, self._refresh_status_badge)
+
+        def _refresh_status_badge(self):
+            self._status_timer = None
+            self.status_label.set_text(get_status_text(4))
+            return False
+
+        def _make_switch_row(self, key, title, desc):
+            row = Gtk.ListBoxRow()
+            row.set_activatable(False)
+            row.set_selectable(False)
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(10)
+            box.set_margin_bottom(10)
+
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            text_box.set_hexpand(True)
+            lbl = Gtk.Label(label=title, xalign=0)
+            sub = Gtk.Label(label=desc, xalign=0)
+            sub.add_css_class("dim-desc")
+            sub.set_wrap(True)
+            text_box.append(lbl)
+            text_box.append(sub)
+
+            sw = Gtk.Switch()
+            sw.set_active(bool(self.cfg[key]))
+            sw.set_valign(Gtk.Align.CENTER)
+            sw.connect("notify::active", self._on_switch_toggled, key)
+            self._switches[key] = sw
+
+            box.append(text_box)
+            box.append(sw)
+            row.set_child(box)
+            return row
+
+        def _make_spin_row(self, key, title, desc, low, high):
+            row = Gtk.ListBoxRow()
+            row.set_activatable(False)
+            row.set_selectable(False)
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(10)
+            box.set_margin_bottom(10)
+
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            text_box.set_hexpand(True)
+            lbl = Gtk.Label(label=title, xalign=0)
+            sub = Gtk.Label(label=desc, xalign=0)
+            sub.add_css_class("dim-desc")
+            sub.set_wrap(True)
+            text_box.append(lbl)
+            text_box.append(sub)
+
+            adj = Gtk.Adjustment(
+                value=int(self.cfg[key]), lower=low, upper=high, step_increment=1
+            )
+            spin = Gtk.SpinButton(adjustment=adj, numeric=True)
+            spin.set_valign(Gtk.Align.CENTER)
+            spin.connect("value-changed", self._on_spin_changed, key)
+            self._spins[key] = spin
+
+            box.append(text_box)
+            box.append(spin)
+            row.set_child(box)
+            return row
+
+        def _build_general_page(self):
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            vbox.set_margin_start(18)
+            vbox.set_margin_end(18)
+            vbox.set_margin_top(16)
+            vbox.set_margin_bottom(16)
+            scroll.set_child(vbox)
+
+            t1 = Gtk.Label(label="中英智慧輸入", xalign=0)
+            t1.add_css_class("section-title")
+            vbox.append(t1)
+
+            lb1 = Gtk.ListBox()
+            lb1.set_selection_mode(Gtk.SelectionMode.NONE)
+            lb1.set_show_separators(True)
+            lb1.add_css_class("card-list")
+            for key, title, desc in SWITCH_ITEMS:
+                lb1.append(self._make_switch_row(key, title, desc))
+            vbox.append(lb1)
+
+            t2 = Gtk.Label(label="候選窗與學習手感", xalign=0)
+            t2.add_css_class("section-title")
+            vbox.append(t2)
+
+            lb2 = Gtk.ListBox()
+            lb2.set_selection_mode(Gtk.SelectionMode.NONE)
+            lb2.set_show_separators(True)
+            lb2.add_css_class("card-list")
+            for key, title, desc, low, high in SPIN_ITEMS:
+                lb2.append(self._make_spin_row(key, title, desc, low, high))
+            vbox.append(lb2)
+
+            action_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            btn_enable = Gtk.Button(label="一鍵啟用／修復 Fcitx 5 設定")
+            btn_enable.connect("clicked", self._on_enable_fcitx)
+            action_box.append(btn_enable)
+
+            spacer = Gtk.Box()
+            spacer.set_hexpand(True)
+            action_box.append(spacer)
+
+            btn_reset = Gtk.Button(label="恢復預設值")
+            btn_reset.connect("clicked", self._on_reset_defaults)
+            action_box.append(btn_reset)
+            vbox.append(action_box)
+
+            return scroll
+
+        def _clear_listbox(self, lb):
+            child = lb.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                lb.remove(child)
+                child = nxt
+
+        def _build_snippets_page(self):
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            vbox.set_margin_start(18)
+            vbox.set_margin_end(18)
+            vbox.set_margin_top(14)
+            vbox.set_margin_bottom(14)
+
+            hint = Gtk.Label(
+                label="輸入「觸發詞」後按 Tab 即可一鍵展開（點選項目可載入編輯，修改後立即生效）。",
+                xalign=0,
+            )
+            hint.add_css_class("dim-desc")
+            hint.set_wrap(True)
+            vbox.append(hint)
+
+            add_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.entry_trig = Gtk.Entry()
+            self.entry_trig.set_placeholder_text("觸發詞（例：mail）")
+            self.entry_trig.set_width_chars(14)
+
+            self.entry_val = Gtk.Entry()
+            self.entry_val.set_placeholder_text("展開內容（例：you@example.com）")
+            self.entry_val.set_hexpand(True)
+            self.entry_val.connect("activate", self._on_add_snippet)
+
+            btn_add = Gtk.Button(label="＋ 新增／更新")
+            btn_add.connect("clicked", self._on_add_snippet)
+
+            add_box.append(self.entry_trig)
+            add_box.append(self.entry_val)
+            add_box.append(btn_add)
+            vbox.append(add_box)
+
+            self.snip_list = Gtk.ListBox()
+            self.snip_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.snip_list.set_show_separators(True)
+            self.snip_list.connect("row-activated", self._on_snippet_activated)
+            self._reload_snippet_list()
+
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_has_frame(True)
+            scroll.set_vexpand(True)
+            scroll.set_child(self.snip_list)
+            vbox.append(scroll)
+
+            btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            spacer = Gtk.Box()
+            spacer.set_hexpand(True)
+            btn_row.append(spacer)
+
+            btn_del = Gtk.Button(label="刪除選取快捷詞")
+            btn_del.connect("clicked", self._on_del_snippet)
+            btn_row.append(btn_del)
+            vbox.append(btn_row)
+
+            return vbox
+
+        def _build_vocab_page(self):
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            vbox.set_margin_start(18)
+            vbox.set_margin_end(18)
+            vbox.set_margin_top(14)
+            vbox.set_margin_bottom(14)
+
+            hint = Gtk.Label(
+                label="Cedryu Type 會自動記住你常打的自訂英文詞彙（如專案名、帳號、工具名），方便自動補全與中英切分。",
+                xalign=0,
+            )
+            hint.add_css_class("dim-desc")
+            hint.set_wrap(True)
+            vbox.append(hint)
+
+            self.word_list = Gtk.ListBox()
+            self.word_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.word_list.set_show_separators(True)
+            self._reload_word_list()
+
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_has_frame(True)
+            scroll.set_vexpand(True)
+            scroll.set_child(self.word_list)
+            vbox.append(scroll)
+
+            btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            btn_refresh = Gtk.Button(label="重新整理")
+            btn_refresh.connect("clicked", lambda *_: self._reload_word_list())
+            btn_row.append(btn_refresh)
+
+            spacer = Gtk.Box()
+            spacer.set_hexpand(True)
+            btn_row.append(spacer)
+
+            btn_del = Gtk.Button(label="刪除選取詞彙")
+            btn_del.connect("clicked", self._on_del_word)
+            btn_row.append(btn_del)
+
+            btn_clear = Gtk.Button(label="重設所有學習紀錄")
+            btn_clear.connect("clicked", self._on_reset_learning)
+            btn_row.append(btn_clear)
+            vbox.append(btn_row)
+
+            return vbox
+
+        def _on_switch_toggled(self, sw, _pspec, key):
+            if self._loading:
+                return
+            self.cfg[key] = sw.get_active()
+            save_ini(self.cfg)
+            reload_fcitx()
+            self._flash_status("✅ 設定已儲存並即時套用")
+
+        def _on_spin_changed(self, spin, key):
+            if self._loading:
+                return
+            self.cfg[key] = spin.get_value_as_int()
+            save_ini(self.cfg)
+            reload_fcitx()
+            self._flash_status("✅ 設定已儲存並即時套用")
+
+        def _on_enable_fcitx(self, _btn):
+            run_enable_fcitx()
+            self._flash_status("✅ 已加入並重新啟動 Fcitx 5")
+
+        def _on_reset_defaults(self, _btn):
+            self.cfg = dict(DEFAULTS)
+            save_ini(self.cfg)
+            reload_fcitx()
+            self._loading = True
+            for k, sw in self._switches.items():
+                sw.set_active(bool(self.cfg[k]))
+            for k, spin in self._spins.items():
+                spin.set_value(int(self.cfg[k]))
+            self._loading = False
+            self._flash_status("✅ 已恢復所有預設值並即時套用")
+
+        def _reload_snippet_list(self):
+            self._clear_listbox(self.snip_list)
+            for trig, val in load_snippets():
+                row = Gtk.ListBoxRow()
+                row._data = (trig, val)
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+                box.set_margin_start(12)
+                box.set_margin_end(12)
+                box.set_margin_top(8)
+                box.set_margin_bottom(8)
+                l_trig = Gtk.Label(label=trig, xalign=0)
+                l_trig.set_width_chars(14)
+                l_trig.add_css_class("mono-tag")
+                l_val = Gtk.Label(label=val, xalign=0)
+                l_val.set_hexpand(True)
+                l_val.set_wrap(True)
+                box.append(l_trig)
+                box.append(l_val)
+                row.set_child(box)
+                self.snip_list.append(row)
+
+        def _on_snippet_activated(self, _lb, row):
+            if row is None or not hasattr(row, "_data"):
+                return
+            trig, val = row._data
+            self.entry_trig.set_text(trig)
+            self.entry_val.set_text(val)
+            self.entry_val.grab_focus()
+
+        def _on_add_snippet(self, _widget):
+            trig = self.entry_trig.get_text().strip().lower()
+            val = self.entry_val.get_text().strip()
+            if not trig or not val:
+                self._flash_status("⚠️ 請同時輸入觸發詞與展開內容")
+                return
+            rows = [(t, v) for t, v in load_snippets() if t.lower() != trig]
+            rows.append((trig, val))
+            save_snippets(rows)
+            self._reload_snippet_list()
+            self.entry_trig.set_text("")
+            self.entry_val.set_text("")
+            reload_fcitx()
+            self._flash_status(f"✅ 已儲存快捷詞「{trig}」並即時生效")
+
+        def _on_del_snippet(self, _btn):
+            row = self.snip_list.get_selected_row()
+            if row is None or not hasattr(row, "_data"):
+                return
+            trig = row._data[0]
+            rows = [(t, v) for t, v in load_snippets() if t != trig]
+            save_snippets(rows)
+            self._reload_snippet_list()
+            reload_fcitx()
+            self._flash_status(f"✅ 已刪除快捷詞「{trig}」")
+
+        def _reload_word_list(self):
+            self._clear_listbox(self.word_list)
+            words = load_words()
+            if not words:
+                row = Gtk.ListBoxRow()
+                row.set_activatable(False)
+                row.set_selectable(False)
+                lbl = Gtk.Label(label="尚未累積自訂英文詞彙（平時輸入新英文詞後會自動出現）")
+                lbl.add_css_class("dim-desc")
+                lbl.set_margin_top(20)
+                lbl.set_margin_bottom(20)
+                row.set_child(lbl)
+                self.word_list.append(row)
+                return
+            for w, cnt in words:
+                row = Gtk.ListBoxRow()
+                row._data = (w, cnt)
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+                box.set_margin_start(12)
+                box.set_margin_end(12)
+                box.set_margin_top(8)
+                box.set_margin_bottom(8)
+                l_w = Gtk.Label(label=w, xalign=0)
+                l_w.set_hexpand(True)
+                l_cnt = Gtk.Label(label=f"{cnt} 次", xalign=1)
+                l_cnt.add_css_class("dim-desc")
+                box.append(l_w)
+                box.append(l_cnt)
+                row.set_child(box)
+                self.word_list.append(row)
+
+        def _on_del_word(self, _btn):
+            row = self.word_list.get_selected_row()
+            if row is None or not hasattr(row, "_data"):
+                return
+            target = row._data[0]
+            rows = [(w, c) for w, c in load_words() if w != target]
+            save_words(rows)
+            self._reload_word_list()
+            reload_fcitx()
+            self._flash_status(f"✅ 已移除詞彙「{target}」")
+
+        def _do_reset_learning(self):
+            clear_learning_files()
+            self._reload_word_list()
+            self._flash_status("✅ 已重設個人學習紀錄並重新載入")
+
+        def _on_reset_learning(self, _btn):
+            if hasattr(Gtk, "AlertDialog"):
+                dlg = Gtk.AlertDialog()
+                dlg.set_message("確定要重設所有個人學習紀錄嗎？")
+                dlg.set_detail("這會清除自動學習的個人英文詞庫與 Tab 語言偏好紀錄（不會影響快捷詞庫）。")
+                dlg.set_buttons(["取消", "確定重設"])
+                dlg.set_cancel_button(0)
+                dlg.set_default_button(0)
+
+                def on_choice(d, res):
+                    try:
+                        if d.choose_finish(res) == 1:
+                            self._do_reset_learning()
+                    except Exception:
+                        pass
+
+                dlg.choose(self, None, on_choice)
+            else:
+                self._do_reset_learning()
+
+    app = Gtk.Application(application_id="org.cedryu.TypeSettings")
+
+    def on_activate(a):
+        win = a.get_active_window()
+        if win is None:
+            win = CedryuWindow4(a)
+        win.present()
+
+    app.connect("activate", on_activate)
+    app.run([])
+
+
+# ==================== GTK 3 相容介面 ====================
+def run_gtk3(Gdk, GLib, Gtk):
+    CSS_BYTES = b"""
+    .card-list {
+        border-radius: 10px;
+        border: 1px solid alpha(@theme_fg_color, 0.14);
+    }
+    .section-title {
+        font-weight: bold;
+        font-size: 13px;
+        opacity: 0.78;
+    }
+    .dim-desc {
+        font-size: 11px;
+        opacity: 0.68;
+    }
+    """
+
+    class CedryuWindow3(Gtk.Window):
+        def __init__(self):
+            super().__init__(title="Cedryu Type 設定")
+            self.set_default_size(600, 560)
+            self.set_position(Gtk.WindowPosition.CENTER)
+            self.set_icon_name("fcitx-cedryu-type")
+
+            self.cfg = load_ini()
+            self._switches = {}
+            self._spins = {}
+            self._loading = True
+            self._status_timer = None
+
+            header = Gtk.HeaderBar()
+            header.set_show_close_button(True)
+            header.set_title("Cedryu Type")
+
+            self.stack = Gtk.Stack()
+            self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+            self.stack.set_transition_duration(180)
+
+            switcher = Gtk.StackSwitcher()
+            switcher.set_stack(self.stack)
+            header.set_custom_title(switcher)
+            self.set_titlebar(header)
+
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.add(root)
+
+            self.stack.add_titled(self._build_general_page(), "general", "智慧設定")
+            self.stack.add_titled(self._build_snippets_page(), "snippets", "快捷詞庫")
+            self.stack.add_titled(self._build_vocab_page(), "vocab", "個人詞庫")
+            root.pack_start(self.stack, True, True, 0)
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            bar.set_margin_start(16)
+            bar.set_margin_end(16)
+            bar.set_margin_top(8)
+            bar.set_margin_bottom(10)
+
+            self.status_label = Gtk.Label(xalign=0)
+            self._refresh_status_badge()
+            bar.pack_start(self.status_label, True, True, 0)
+
+            btn_fcitx = Gtk.Button(label="Fcitx 5 總設定")
+            btn_fcitx.set_tooltip_text("開啟 Fcitx 5 系統設定（更換主題、切換熱鍵）")
+            btn_fcitx.connect("clicked", lambda *_: open_fcitx_config())
+            bar.pack_end(btn_fcitx, False, False, 0)
+
+            root.pack_start(Gtk.Separator(), False, False, 0)
+            root.pack_start(bar, False, False, 0)
+
+            provider = Gtk.CssProvider()
+            provider.load_from_data(CSS_BYTES)
+            Gtk.StyleContext.add_provider_for_screen(
+                Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+            self._loading = False
+
+        def _flash_status(self, msg):
+            self.status_label.set_text(msg)
+            if self._status_timer is not None:
+                GLib.source_remove(self._status_timer)
+            self._status_timer = GLib.timeout_add_seconds(3, self._refresh_status_badge)
+
+        def _refresh_status_badge(self):
+            self._status_timer = None
+            self.status_label.set_text(get_status_text(3))
+            return False
+
+        def _make_switch_row(self, key, title, desc):
+            row = Gtk.ListBoxRow()
+            row.set_activatable(False)
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(10)
+            box.set_margin_bottom(10)
+
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            lbl = Gtk.Label(label=title, xalign=0)
+            sub = Gtk.Label(label=desc, xalign=0)
+            sub.get_style_context().add_class("dim-desc")
+            sub.set_line_wrap(True)
+            text_box.pack_start(lbl, False, False, 0)
+            text_box.pack_start(sub, False, False, 0)
+
+            sw = Gtk.Switch()
+            sw.set_active(bool(self.cfg[key]))
+            sw.set_valign(Gtk.Align.CENTER)
+            sw.connect("notify::active", self._on_switch_toggled, key)
+            self._switches[key] = sw
+
+            box.pack_start(text_box, True, True, 0)
+            box.pack_end(sw, False, False, 0)
+            row.add(box)
+            return row
+
+        def _make_spin_row(self, key, title, desc, low, high):
+            row = Gtk.ListBoxRow()
+            row.set_activatable(False)
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(10)
+            box.set_margin_bottom(10)
+
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            lbl = Gtk.Label(label=title, xalign=0)
+            sub = Gtk.Label(label=desc, xalign=0)
+            sub.get_style_context().add_class("dim-desc")
+            text_box.pack_start(lbl, False, False, 0)
+            text_box.pack_start(sub, False, False, 0)
+
+            adj = Gtk.Adjustment(
+                value=int(self.cfg[key]), lower=low, upper=high, step_increment=1
+            )
+            spin = Gtk.SpinButton(adjustment=adj, numeric=True)
+            spin.set_valign(Gtk.Align.CENTER)
+            spin.connect("value-changed", self._on_spin_changed, key)
+            self._spins[key] = spin
+
+            box.pack_start(text_box, True, True, 0)
+            box.pack_end(spin, False, False, 0)
+            row.add(box)
+            return row
+
+        def _build_general_page(self):
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            vbox.set_margin_start(18)
+            vbox.set_margin_end(18)
+            vbox.set_margin_top(16)
+            vbox.set_margin_bottom(16)
+            scroll.add(vbox)
+
+            t1 = Gtk.Label(label="中英智慧輸入", xalign=0)
+            t1.get_style_context().add_class("section-title")
+            vbox.pack_start(t1, False, False, 0)
+
+            lb1 = Gtk.ListBox()
+            lb1.set_selection_mode(Gtk.SelectionMode.NONE)
+            lb1.get_style_context().add_class("card-list")
+            for key, title, desc in SWITCH_ITEMS:
+                lb1.add(self._make_switch_row(key, title, desc))
+            vbox.pack_start(lb1, False, False, 0)
+
+            t2 = Gtk.Label(label="候選窗與學習手感", xalign=0)
+            t2.get_style_context().add_class("section-title")
+            vbox.pack_start(t2, False, False, 0)
+
+            lb2 = Gtk.ListBox()
+            lb2.set_selection_mode(Gtk.SelectionMode.NONE)
+            lb2.get_style_context().add_class("card-list")
+            for key, title, desc, low, high in SPIN_ITEMS:
+                lb2.add(self._make_spin_row(key, title, desc, low, high))
+            vbox.pack_start(lb2, False, False, 0)
+
+            action_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            btn_enable = Gtk.Button(label="一鍵啟用／修復 Fcitx 5 設定")
+            btn_enable.connect("clicked", self._on_enable_fcitx)
+            action_box.pack_start(btn_enable, False, False, 0)
+
+            btn_reset = Gtk.Button(label="恢復預設值")
+            btn_reset.connect("clicked", self._on_reset_defaults)
+            action_box.pack_end(btn_reset, False, False, 0)
+            vbox.pack_start(action_box, False, False, 0)
+
+            return scroll
+
+        def _build_snippets_page(self):
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            vbox.set_margin_start(18)
+            vbox.set_margin_end(18)
+            vbox.set_margin_top(14)
+            vbox.set_margin_bottom(14)
+
+            hint = Gtk.Label(
+                label="輸入「觸發詞」後按 Tab 即可一鍵展開（雙擊清單項目可編輯，修改後立即生效）。",
+                xalign=0,
+            )
+            hint.get_style_context().add_class("dim-desc")
+            hint.set_line_wrap(True)
+            vbox.pack_start(hint, False, False, 0)
+
+            add_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.entry_trig = Gtk.Entry()
+            self.entry_trig.set_placeholder_text("觸發詞（例：mail）")
+            self.entry_trig.set_width_chars(14)
+
+            self.entry_val = Gtk.Entry()
+            self.entry_val.set_placeholder_text("展開內容（例：you@example.com）")
+            self.entry_val.connect("activate", self._on_add_snippet)
+
+            btn_add = Gtk.Button(label="＋ 新增／更新")
+            btn_add.connect("clicked", self._on_add_snippet)
+
+            add_box.pack_start(self.entry_trig, False, False, 0)
+            add_box.pack_start(self.entry_val, True, True, 0)
+            add_box.pack_start(btn_add, False, False, 0)
+            vbox.pack_start(add_box, False, False, 0)
+
+            self.snip_store = Gtk.ListStore(str, str)
+            self._reload_snippet_store()
+
+            self.snip_view = Gtk.TreeView(model=self.snip_store)
+            self.snip_view.connect("row-activated", self._on_snippet_activated)
+            for i, title in enumerate(("觸發詞", "展開內容")):
+                renderer = Gtk.CellRendererText()
+                col = Gtk.TreeViewColumn(title, renderer, text=i)
+                col.set_resizable(True)
+                if i == 1:
+                    col.set_expand(True)
+                self.snip_view.append_column(col)
+
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_shadow_type(Gtk.ShadowType.IN)
+            scroll.add(self.snip_view)
+            vbox.pack_start(scroll, True, True, 0)
+
+            btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            btn_del = Gtk.Button(label="刪除選取快捷詞")
+            btn_del.connect("clicked", self._on_del_snippet)
+            btn_row.pack_end(btn_del, False, False, 0)
+            vbox.pack_start(btn_row, False, False, 0)
+
+            return vbox
+
+        def _build_vocab_page(self):
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            vbox.set_margin_start(18)
+            vbox.set_margin_end(18)
+            vbox.set_margin_top(14)
+            vbox.set_margin_bottom(14)
+
+            hint = Gtk.Label(
+                label="Cedryu Type 會自動記住你常打的自訂英文詞彙（如專案名、帳號、工具名），方便自動補全與中英切分。",
+                xalign=0,
+            )
+            hint.get_style_context().add_class("dim-desc")
+            hint.set_line_wrap(True)
+            vbox.pack_start(hint, False, False, 0)
+
+            self.word_store = Gtk.ListStore(str, str)
+            self._reload_word_store()
+
+            self.word_view = Gtk.TreeView(model=self.word_store)
+            for i, title in enumerate(("已學習的個人英文詞", "使用次數")):
+                renderer = Gtk.CellRendererText()
+                col = Gtk.TreeViewColumn(title, renderer, text=i)
+                col.set_expand(i == 0)
+                self.word_view.append_column(col)
+
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_shadow_type(Gtk.ShadowType.IN)
+            scroll.add(self.word_view)
+            vbox.pack_start(scroll, True, True, 0)
+
+            btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            btn_refresh = Gtk.Button(label="重新整理")
+            btn_refresh.connect("clicked", lambda *_: self._reload_word_store())
+            btn_del = Gtk.Button(label="刪除選取詞彙")
+            btn_del.connect("clicked", self._on_del_word)
+            btn_clear = Gtk.Button(label="重設所有學習紀錄")
+            btn_clear.connect("clicked", self._on_reset_learning)
+
+            btn_row.pack_start(btn_refresh, False, False, 0)
+            btn_row.pack_end(btn_clear, False, False, 0)
+            btn_row.pack_end(btn_del, False, False, 0)
+            vbox.pack_start(btn_row, False, False, 0)
+
+            return vbox
+
+        def _on_switch_toggled(self, sw, _pspec, key):
+            if self._loading:
+                return
+            self.cfg[key] = sw.get_active()
+            save_ini(self.cfg)
+            reload_fcitx()
+            self._flash_status("✅ 設定已儲存並即時套用")
+
+        def _on_spin_changed(self, spin, key):
+            if self._loading:
+                return
+            self.cfg[key] = spin.get_value_as_int()
+            save_ini(self.cfg)
+            reload_fcitx()
+            self._flash_status("✅ 設定已儲存並即時套用")
+
+        def _on_enable_fcitx(self, _btn):
+            run_enable_fcitx()
+            self._flash_status("✅ 已加入並重新啟動 Fcitx 5")
+
+        def _on_reset_defaults(self, _btn):
+            self.cfg = dict(DEFAULTS)
+            save_ini(self.cfg)
+            reload_fcitx()
+            self._loading = True
+            for k, sw in self._switches.items():
+                sw.set_active(bool(self.cfg[k]))
+            for k, spin in self._spins.items():
+                spin.set_value(int(self.cfg[k]))
+            self._loading = False
+            self._flash_status("✅ 已恢復所有預設值並即時套用")
+
+        def _reload_snippet_store(self):
+            self.snip_store.clear()
+            for trig, val in load_snippets():
+                self.snip_store.append([trig, val])
+
+        def _on_snippet_activated(self, _view, path, _col):
+            row = self.snip_store[path]
+            self.entry_trig.set_text(row[0])
+            self.entry_val.set_text(row[1])
+            self.entry_val.grab_focus()
+
+        def _on_add_snippet(self, _widget):
+            trig = self.entry_trig.get_text().strip().lower()
+            val = self.entry_val.get_text().strip()
+            if not trig or not val:
+                self._flash_status("⚠️ 請同時輸入觸發詞與展開內容")
+                return
+            rows = [(t, v) for t, v in load_snippets() if t.lower() != trig]
+            rows.append((trig, val))
+            save_snippets(rows)
+            self._reload_snippet_store()
+            self.entry_trig.set_text("")
+            self.entry_val.set_text("")
+            reload_fcitx()
+            self._flash_status(f"✅ 已儲存快捷詞「{trig}」並即時生效")
+
+        def _on_del_snippet(self, _btn):
+            model, it = self.snip_view.get_selection().get_selected()
+            if not it:
+                return
+            trig = model[it][0]
+            rows = [(t, v) for t, v in load_snippets() if t != trig]
+            save_snippets(rows)
+            self._reload_snippet_store()
+            reload_fcitx()
+            self._flash_status(f"✅ 已刪除快捷詞「{trig}」")
+
+        def _reload_word_store(self):
+            self.word_store.clear()
+            for w, cnt in load_words():
+                self.word_store.append([w, cnt])
+
+        def _on_del_word(self, _btn):
+            model, it = self.word_view.get_selection().get_selected()
+            if not it:
+                return
+            target = model[it][0]
+            rows = [(w, c) for w, c in load_words() if w != target]
+            save_words(rows)
+            self._reload_word_store()
+            reload_fcitx()
+            self._flash_status(f"✅ 已移除詞彙「{target}」")
+
+        def _on_reset_learning(self, _btn):
+            dialog = Gtk.MessageDialog(
+                transient_for=self,
+                flags=0,
+                message_type=Gtk.MessageType.QUESTION,
+                buttons=Gtk.ButtonsType.YES_NO,
+                text="確定要重設所有個人學習紀錄嗎？",
+            )
+            dialog.format_secondary_text(
+                "這會清除自動學習的個人英文詞庫與 Tab 語言偏好紀錄（不會影響快捷詞庫）。"
+            )
+            resp = dialog.run()
+            dialog.destroy()
+            if resp == Gtk.ResponseType.YES:
+                clear_learning_files()
+                self._reload_word_store()
+                self._flash_status("✅ 已重設個人學習紀錄並重新載入")
+
+    win = CedryuWindow3()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+def main():
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print("用法：cedryu-settings [--gtk4 | --gtk3]")
+        print("預設自動優先使用 GTK 4，若系統未安裝則自動切換為 GTK 3。")
+        return
+    try:
+        gtk_ver, Gdk, GLib, Gtk = select_gtk(sys.argv[1:])
+    except Exception as exc:
+        sys.stderr.write(f"{exc}\n")
+        sys.exit(1)
+
+    if gtk_ver == 4:
+        run_gtk4(Gdk, GLib, Gtk)
+    else:
+        run_gtk3(Gdk, GLib, Gtk)
+
+
+if __name__ == "__main__":
+    main()

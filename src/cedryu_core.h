@@ -31,6 +31,8 @@ enum {
 typedef struct CedryuRuntimeConfig {
     bool auto_switch_english;
     bool enable_autocomplete;
+    bool enable_typo_correction;
+    bool auto_space_zh_en;
     bool enable_quick_punctuation;
     uint32_t candidate_page_size;
     uint32_t feedback_threshold;

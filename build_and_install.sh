@@ -12,14 +12,14 @@ fi
 
 need_cmd() {
     command -v "$1" >/dev/null 2>&1 || {
-        echo "缺少必要指令：$1（請參閱 README.md 安裝對應發行版的開發套件）" >&2
+        echo "缺少必要指令：$1（請直接執行 ./install.sh 自動安裝相依套件）" >&2
         exit 1
     }
 }
 
 need_cmd pkg-config
 if ! pkg-config --exists Fcitx5Core Fcitx5Config Fcitx5Utils chewing; then
-    echo "找不到 Fcitx5Core / Fcitx5Config / Fcitx5Utils / chewing 開發套件，請參閱 README.md 安裝。" >&2
+    echo "找不到 Fcitx5 / libchewing 開發套件，請執行 ./install.sh 自動補齊。" >&2
     exit 1
 fi
 
@@ -33,7 +33,10 @@ if [ "${1:-}" = "--uninstall" ]; then
         "${DESTDIR}${PREFIX}/share/fcitx5/addon/cedryu_type.conf" \
         "${DESTDIR}${PREFIX}/share/fcitx5/inputmethod/cedryu-type.conf" \
         "${DESTDIR}${ICON_DIR}/fcitx-cedryu-type.svg" \
-        "${DESTDIR}${ICON_DIR}/org.fcitx.Fcitx5.fcitx-cedryu-type.svg"
+        "${DESTDIR}${ICON_DIR}/org.fcitx.Fcitx5.fcitx-cedryu-type.svg" \
+        "${DESTDIR}${PREFIX}/bin/cedryu-ctl" \
+        "${DESTDIR}${PREFIX}/bin/cedryu-settings" \
+        "${DESTDIR}${PREFIX}/share/applications/cedryu-type-settings.desktop"
     if [ -z "${DESTDIR}" ]; then
         command -v gtk-update-icon-cache >/dev/null 2>&1 && \
             ${SUDO} gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
@@ -60,10 +63,15 @@ ${SUDO} install -Dm644 data/cedryu_type.conf "${DESTDIR}${PREFIX}/share/fcitx5/a
 ${SUDO} install -Dm644 data/cedryu-type.conf "${DESTDIR}${PREFIX}/share/fcitx5/inputmethod/cedryu-type.conf"
 ${SUDO} install -Dm644 data/icons/fcitx-cedryu-type.svg "${DESTDIR}${ICON_DIR}/fcitx-cedryu-type.svg"
 ${SUDO} install -Dm644 data/icons/fcitx-cedryu-type.svg "${DESTDIR}${ICON_DIR}/org.fcitx.Fcitx5.fcitx-cedryu-type.svg"
+${SUDO} install -Dm755 bin/cedryu-ctl "${DESTDIR}${PREFIX}/bin/cedryu-ctl"
+${SUDO} install -Dm755 bin/cedryu-settings "${DESTDIR}${PREFIX}/bin/cedryu-settings"
+${SUDO} install -Dm644 data/cedryu-type-settings.desktop "${DESTDIR}${PREFIX}/share/applications/cedryu-type-settings.desktop"
 
 if [ -z "${DESTDIR}" ]; then
     command -v gtk-update-icon-cache >/dev/null 2>&1 && \
         ${SUDO} gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
+    command -v update-desktop-database >/dev/null 2>&1 && \
+        ${SUDO} update-desktop-database -q "${PREFIX}/share/applications" >/dev/null 2>&1 || true
     fcitx5 -rd >/dev/null 2>&1 || true
 fi
 

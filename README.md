@@ -5,56 +5,46 @@
 <h1 align="center">Cedryu Type</h1>
 
 <p align="center">
-  A zero-Shift hybrid Zhuyin (Bopomofo) & English input method engine for <b>Fcitx 5</b>, written in <b>Rust</b> and C++.
+  A zero-Shift smart Zhuyin (Bopomofo) & English input method engine for <b>Fcitx 5</b>, written in <b>Rust</b> and C++.
 </p>
 
+## Quick Install (All Major Linux Distros)
+
+Automatically installs dependencies (Debian / Ubuntu / Mint / Arch / Fedora / openSUSE), builds from source, adds **Cedryu Type** to Fcitx 5, and restarts the input method:
+
+~~~bash
+curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install.sh | bash
+~~~
+
+Press **`Ctrl + Space`** to start typing immediately.
+
+## Settings & Management (`cedryu-ctl`)
+
+Open **"Cedryu Type Settings"** from your desktop app menu, or run `cedryu-ctl` in your terminal:
+
+| Command | Action |
+| :--- | :--- |
+| `cedryu-ctl` | Open interactive settings & management menu |
+| `cedryu-ctl gui` | Jump straight to the `fcitx5-configtool` settings page |
+| `cedryu-ctl snippets` | Edit custom shortcuts (`~/.config/cedryu-type/snippets.tsv`) with auto-reload |
+| `cedryu-ctl doctor` | Verify Fcitx 5, module status, and dictionary counts |
+| `cedryu-ctl update` | Update to the latest version in one step |
+| `cedryu-ctl uninstall` | Cleanly uninstall Cedryu Type |
+
 ## Features
-- **Zero-Shift Auto Switching (10,000+ English Words)**: Embedded frequency-ranked English dictionary with phonotactic Zhuyin filtering on standard US QWERTY (`KB_DEFAULT`).
-- **Sentence Composition & Candidates**: Full sentence input, cursor editing (`←` / `→`), and candidate paging (`↓` + `1–9`) powered by `libchewing`.
-- **Autocomplete & Custom Snippets**: Type an English prefix (e.g. `pyth`) or snippet trigger (e.g. `sig`) and press `Tab` to complete/expand, or `↓` + `1–9` to choose. Customize `~/.config/cedryu-type/snippets.tsv`.
-- **Feedback Learning**: Press `Tab` on ambiguous words to flip language and save personal preferences in `~/.config/cedryu-type/user_prefs.tsv`.
-- **Native Fcitx 5 Config GUI**: Configure all options directly inside `fcitx5-configtool`.
-- **Quick Full-Width Punctuation**: `Ctrl + , . ; : ? ! ' [ ] { } ( )`
+- **Zero-Shift Auto Switching (10,000+ English Words)**: Context-aware language momentum with seamless Chinese ↔ English transitions on standard US QWERTY (`KB_DEFAULT`).
+- **Smart Typo Correction & Autocomplete**: Real-time Damerau-Levenshtein typo fixes (`pyhton` → `python`) and prefix completions via `Tab`.
+- **Personal Vocabulary & Feedback Learning**: Automatically learns custom English words (`user_words.tsv`) and remembers `Tab` language flips (`user_prefs.tsv`).
+- **Arrow-Key Candidate Navigation**: Full arrow-key selection with auto-paging for both Zhuyin and English/snippet suggestions (`↓`, `←/→/↑/↓`, `Enter`/`Space`, `1–9`).
+- **Smart Technical Literal Protection**: Preserves URLs, paths, emails, versions, and hyphenated terms (`gpt-4`, `v0.3.1`, `cedryu-type`).
+- **Native Bilingual GUI Config**: Toggle auto-switch, autocomplete, typo correction, auto ZH/EN spacing, quick punctuation (`Ctrl + , . ; : ? ! ' [ ]`), and page size in `fcitx5-configtool`.
 
-## Prerequisites
-
-Install **Rust** via [rustup](https://rustup.rs/) (or your distro package) and system dependencies:
-
-### Debian / Ubuntu / Linux Mint
-~~~bash
-sudo apt update
-sudo apt install -y build-essential pkg-config fcitx5 fcitx5-configtool \
-    libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev libchewing3-dev
-~~~
-
-### Arch Linux / Manjaro / EndeavourOS
-~~~bash
-sudo pacman -S --needed base-devel pkgconf fcitx5 fcitx5-configtool libchewing
-~~~
-
-### Fedora
-~~~bash
-sudo dnf install -y gcc-c++ pkgconf-pkg-config fcitx5 fcitx5-configtool \
-    fcitx5-devel libchewing-devel
-~~~
-
-### openSUSE (Tumbleweed / Leap)
-~~~bash
-sudo zypper install -y gcc-c++ pkg-config fcitx5 fcitx5-configtool \
-    fcitx5-devel libchewing-devel
-~~~
-
-## Build & Install
+## Manual Build (For Packagers)
 
 ~~~bash
 ./build_and_install.sh
-~~~
-
-Open `fcitx5-configtool`, add **Cedryu Type**, and click the gear icon to customize settings.
-
-### Uninstall
-~~~bash
-./build_and_install.sh --uninstall
+# Stage install: DESTDIR=/path/to/pkg ./build_and_install.sh
+# Uninstall:     ./build_and_install.sh --uninstall
 ~~~
 
 ## License

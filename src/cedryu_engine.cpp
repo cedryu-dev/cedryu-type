@@ -27,15 +27,19 @@
 FCITX_CONFIGURATION(
     CedryuConfig,
     fcitx::Option<bool> autoSwitchEnglish{
-        this, "AutoSwitchEnglish", "Auto-switch English (Zero-Shift)", true};
+        this, "AutoSwitchEnglish", "自動切換英文（免按 Shift）/ Auto-switch English", true};
     fcitx::Option<bool> enableAutocomplete{
-        this, "EnableAutocomplete", "English Autocomplete & Custom Snippets (Tab)", true};
+        this, "EnableAutocomplete", "英文自動補全與快捷詞（Tab）/ Autocomplete & Snippets", true};
+    fcitx::Option<bool> enableTypoCorrection{
+        this, "EnableTypoCorrection", "英文拼字自動糾錯（Tab）/ Smart Typo Correction", true};
+    fcitx::Option<bool> autoSpaceZhEn{
+        this, "AutoSpaceZhEn", "中英混排自動補空白（盤古之白）/ Auto-space ZH & EN", false};
     fcitx::Option<bool> enableQuickPunctuation{
-        this, "EnableQuickPunctuation", "Ctrl + Symbol Quick Full-Width Punctuation", true};
+        this, "EnableQuickPunctuation", "Ctrl + 符號快速全形標點 / Quick Full-Width Punctuation", true};
     fcitx::Option<int, fcitx::IntConstrain> candidatePageSize{
-        this, "CandidatePageSize", "Candidates per Page", 9, fcitx::IntConstrain(5, 9)};
+        this, "CandidatePageSize", "每頁候選字數 / Candidates per Page", 9, fcitx::IntConstrain(5, 9)};
     fcitx::Option<int, fcitx::IntConstrain> feedbackThreshold{
-        this, "FeedbackThreshold", "Tab Learning Threshold", 2, fcitx::IntConstrain(1, 5)};
+        this, "FeedbackThreshold", "Tab 記憶學習門檻 / Tab Learning Threshold", 2, fcitx::IntConstrain(1, 5)};
 );
 
 namespace {
@@ -221,6 +225,8 @@ private:
         CedryuRuntimeConfig cfg{};
         cfg.auto_switch_english = config_.autoSwitchEnglish.value();
         cfg.enable_autocomplete = config_.enableAutocomplete.value();
+        cfg.enable_typo_correction = config_.enableTypoCorrection.value();
+        cfg.auto_space_zh_en = config_.autoSpaceZhEn.value();
         cfg.enable_quick_punctuation = config_.enableQuickPunctuation.value();
         cfg.candidate_page_size = static_cast<uint32_t>(config_.candidatePageSize.value());
         cfg.feedback_threshold = static_cast<uint32_t>(config_.feedbackThreshold.value());

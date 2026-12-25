@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Cedryu Type Settings
+Name[zh_TW]=Cedryu Type 輸入法設定
+Comment=Configure Cedryu Type smart Zhuyin & English input method
+Comment[zh_TW]=設定 Cedryu Type 智慧中英輸入法
+Exec=cedryu-settings
+Icon=fcitx-cedryu-type
+Terminal=false
+Categories=Settings;System;
+Keywords=fcitx5;ime;zhuyin;bopomofo;input;注音;輸入法;
