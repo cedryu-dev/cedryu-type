@@ -50,6 +50,10 @@ try {
             throw "cedryu_tsf.dll 編譯失敗 (exit code: $LASTEXITCODE)"
         }
         Copy-Item "windows\register_tsf.ps1" $DistDir -Force
+        Copy-Item "LICENSE" $DistDir -Force
+        Copy-Item "THIRD_PARTY_NOTICES.md" $DistDir -Force
+        New-Item -ItemType Directory -Force -Path "$DistDir\LICENSES" | Out-Null
+        Copy-Item "LICENSES\LGPL-2.1.txt" "$DistDir\LICENSES\LGPL-2.1.txt" -Force
     } else {
         Write-Host "未偵測到 cl.exe，略過編譯 cedryu_tsf.dll（請於 MSVC 開發者提示字元執行）。"
     }

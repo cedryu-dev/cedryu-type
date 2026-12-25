@@ -9,6 +9,7 @@ PublisherSupportUrl: https://github.com/cedryu-dev/cedryu-type/issues
 PackageName: Cedryu Type
 PackageUrl: https://github.com/cedryu-dev/cedryu-type
 License: GPL-3.0-or-later
+LicenseUrl: https://github.com/cedryu-dev/cedryu-type/blob/main/LICENSE
 ShortDescription: An open-source intelligent Zhuyin and mixed Chinese-English input method for Windows.
 Tags:
   - bopomofo

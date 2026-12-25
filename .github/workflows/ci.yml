@@ -211,7 +211,7 @@ jobs:
           }
 
           $appDir = "C:\Program Files\CedryuType"
-          foreach ($f in @("cedryu_tsf.dll", "cedryu_core.dll", "chewing-msvc.dll", "chewing_data", "unins000.exe")) {
+          foreach ($f in @("cedryu_tsf.dll", "cedryu_core.dll", "chewing-msvc.dll", "chewing_data", "unins000.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES\LGPL-2.1.txt")) {
             $target = Join-Path $appDir $f
             if (-not (Test-Path $target)) { throw "Missing after install: $target" }
           }
