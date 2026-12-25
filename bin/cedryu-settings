@@ -17,9 +17,12 @@ WORDS_FILE = CEDRYU_DIR / "user_words.tsv"
 PREFS_FILE = CEDRYU_DIR / "user_prefs.tsv"
 
 DEFAULTS = {
+    "VerticalCandidateList": True,
     "AutoSwitchEnglish": True,
     "EnableAutocomplete": True,
     "EnableTypoCorrection": True,
+    "SmartPunctuation": True,
+    "SmartHelpers": True,
     "AutoSpaceZhEn": False,
     "EnableQuickPunctuation": True,
     "CandidatePageSize": 9,
@@ -28,6 +31,11 @@ DEFAULTS = {
 
 SWITCH_ITEMS = [
     (
+        "VerticalCandidateList",
+        "直式候選字視窗（預設開啟）",
+        "候選框預設直向展開，↑/↓ 逐項選字、←/→ 快速翻頁並顯示右側標籤",
+    ),
+    (
         "AutoSwitchEnglish",
         "免按 Shift 自動切換英文",
         "打英文單字時自動辨識並無縫切回中文，不用手動切換輸入法",
@@ -35,12 +43,22 @@ SWITCH_ITEMS = [
     (
         "EnableAutocomplete",
         "英文自動補全與快捷詞（Tab）",
-        "輸入前綴（如 pyth）或快捷詞（如 sig）時按 Tab 一鍵補全／展開",
+        "輸入前綴（如 Pyth）或快捷詞（如 sig）時自動保留大小寫並按 Tab 展開",
     ),
     (
         "EnableTypoCorrection",
         "英文拼字自動糾錯（Tab）",
         "自動偵測打錯字母的英文（如 pyhton → python）並於候選列提示",
+    ),
+    (
+        "SmartPunctuation",
+        "中文語境自動全形標點",
+        "打中文後直接按 ? ! : [ ] { } ( ) 自動輸出全形標點，英文與程式維持半形",
+    ),
+    (
+        "SmartHelpers",
+        "智慧小幫手（日期時間與計算機）",
+        "輸入 today / date / time / now 提示當下時間，輸入 =128*4 即時計算",
     ),
     (
         "AutoSpaceZhEn",
@@ -50,7 +68,7 @@ SWITCH_ITEMS = [
     (
         "EnableQuickPunctuation",
         "Ctrl + 符號快速全形標點",
-        "按 Ctrl + , . ; : ? ! ' [ ] 直接輸出對應的全形中文標點",
+        "按 Ctrl + , . ; : ? ! ' [ ] 隨時強制輸出對應的全形中文標點",
     ),
 ]
 
@@ -100,9 +118,12 @@ def save_ini(cfg):
     FCITX_CONF.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "# Cedryu Type 設定檔（由 Cedryu Type 專屬設定視窗自動維護）",
+        f"VerticalCandidateList={'True' if cfg['VerticalCandidateList'] else 'False'}",
         f"AutoSwitchEnglish={'True' if cfg['AutoSwitchEnglish'] else 'False'}",
         f"EnableAutocomplete={'True' if cfg['EnableAutocomplete'] else 'False'}",
         f"EnableTypoCorrection={'True' if cfg['EnableTypoCorrection'] else 'False'}",
+        f"SmartPunctuation={'True' if cfg['SmartPunctuation'] else 'False'}",
+        f"SmartHelpers={'True' if cfg['SmartHelpers'] else 'False'}",
         f"AutoSpaceZhEn={'True' if cfg['AutoSpaceZhEn'] else 'False'}",
         f"EnableQuickPunctuation={'True' if cfg['EnableQuickPunctuation'] else 'False'}",
         f"CandidatePageSize={int(cfg['CandidatePageSize'])}",

@@ -29,7 +29,7 @@ reload_fcitx() {
 }
 
 restart_fcitx() {
-    if [ -n "${DISPLAY:-}" ] \vert{}\vert{} [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
         if command -v fcitx5 >/dev/null 2>&1; then
             nohup fcitx5 -rd >/dev/null 2>&1 &
             sleep 0.5
@@ -108,6 +108,10 @@ PY_EOF
     # 讓圖示優先顯示自訂 SVG（關閉純文字圖示）
     UI_CONF="${FCITX_DIR}/conf/classicui.conf"
     mkdir -p "${FCITX_DIR}/conf"
+    touch "${UI_CONF}"
+    if ! grep -q '^Vertical Candidate List=' "${UI_CONF}"; then
+        echo "Vertical Candidate List=True" >> "${UI_CONF}"
+    fi
     if [ -f "${UI_CONF}" ]; then
         if grep -q '^PreferTextIcon=' "${UI_CONF}"; then
             sed -i 's/^PreferTextIcon=.*/PreferTextIcon=False/' "${UI_CONF}"

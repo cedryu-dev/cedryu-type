@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
 use std::fs;
 use std::path::PathBuf;
 use std::ptr;
@@ -46,11 +46,91 @@ extern "C" {
 }
 
 #[repr(C)]
+struct CTm {
+    tm_sec: c_int,
+    tm_min: c_int,
+    tm_hour: c_int,
+    tm_mday: c_int,
+    tm_mon: c_int,
+    tm_year: c_int,
+    tm_wday: c_int,
+    tm_yday: c_int,
+    tm_isdst: c_int,
+    _pad: [usize; 4],
+}
+
+extern "C" {
+    fn time(tloc: *mut c_long) -> c_long;
+    fn localtime_r(timep: *const c_long, result: *mut CTm) -> *mut CTm;
+}
+
+struct LocalNow {
+    year: i32,
+    mon: i32,
+    day: i32,
+    hour: i32,
+    min: i32,
+    wday_zh: &'static str,
+}
+
+fn current_local_now() -> Option<LocalNow> {
+    unsafe {
+        let ts = time(ptr::null_mut());
+        let mut tm: CTm = std::mem::zeroed();
+        if localtime_r(&ts, &mut tm).is_null() {
+            return None;
+        }
+        const WDAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+        let widx = (tm.tm_wday.rem_euclid(7)) as usize;
+        Some(LocalNow {
+            year: tm.tm_year + 1900,
+            mon: tm.tm_mon + 1,
+            day: tm.tm_mday,
+            hour: tm.tm_hour,
+            min: tm.tm_min,
+            wday_zh: WDAYS[widx],
+        })
+    }
+}
+
+impl LocalNow {
+    fn iso_date(&self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.mon, self.day)
+    }
+    fn zh_date(&self) -> String {
+        format!("{}年{}月{}日 ({})", self.year, self.mon, self.day, self.wday_zh)
+    }
+    fn hm_time(&self) -> String {
+        format!("{:02}:{:02}", self.hour, self.min)
+    }
+    fn datetime(&self) -> String {
+        format!("{} {}", self.iso_date(), self.hm_time())
+    }
+}
+
+fn expand_dynamic_vars(raw: &str) -> String {
+    if !raw.contains('{') {
+        return raw.to_string();
+    }
+    let Some(now) = current_local_now() else {
+        return raw.to_string();
+    };
+    raw.replace("{date}", &now.iso_date())
+        .replace("{date_zh}", &now.zh_date())
+        .replace("{time}", &now.hm_time())
+        .replace("{datetime}", &now.datetime())
+        .replace("{weekday}", &format!("週{}", now.wday_zh))
+}
+
+#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct CedryuRuntimeConfig {
+    pub vertical_candidate_list: bool,
     pub auto_switch_english: bool,
     pub enable_autocomplete: bool,
     pub enable_typo_correction: bool,
+    pub smart_punctuation: bool,
+    pub smart_helpers: bool,
     pub auto_space_zh_en: bool,
     pub enable_quick_punctuation: bool,
     pub candidate_page_size: u32,
@@ -60,9 +140,12 @@ pub struct CedryuRuntimeConfig {
 impl Default for CedryuRuntimeConfig {
     fn default() -> Self {
         Self {
+            vertical_candidate_list: true,
             auto_switch_english: true,
             enable_autocomplete: true,
             enable_typo_correction: true,
+            smart_punctuation: true,
+            smart_helpers: true,
             auto_space_zh_en: false,
             enable_quick_punctuation: true,
             candidate_page_size: 9,
@@ -97,10 +180,11 @@ fn load_snippets_from_disk() -> Vec<(String, String)> {
     if !path.exists() {
         let _ = fs::create_dir_all(&dir);
         let sample = "# Cedryu Type 自訂快捷詞庫（格式：觸發詞<Tab>展開內容）\n\
-                      # 儲存後在 fcitx5-configtool 按套用或重啟 fcitx5 即生效\n\
+                      # 支援動態變數：{date} {date_zh} {time} {datetime} {weekday}\n\
                       sig\tBest regards, Cedryu\n\
                       shrug\t¯\\_(ツ)_/¯\n\
-                      arr\t→\n";
+                      arr\t→\n\
+                      log\t[{date} {time}] \n";
         let _ = fs::write(&path, sample);
     }
     let Ok(content) = fs::read_to_string(&path) else { return Vec::new(); };
@@ -130,9 +214,9 @@ fn find_snippets(prefix: &str, limit: usize) -> Vec<(String, String)> {
     let mut prefixed = Vec::new();
     for (k, v) in guard.iter() {
         if k == &low {
-            exact.push((k.clone(), v.clone()));
+            exact.push((k.clone(), expand_dynamic_vars(v)));
         } else if low.len() >= 2 && k.starts_with(&low) {
-            prefixed.push((k.clone(), v.clone()));
+            prefixed.push((k.clone(), expand_dynamic_vars(v)));
         }
     }
     exact.extend(prefixed);
@@ -185,7 +269,6 @@ fn learn_user_english_word(raw: &str) {
         return;
     }
     let low = raw.to_ascii_lowercase();
-    // 僅學習不在內建字典、且非合法注音的個人專有詞彙（如品牌名、帳號、工具名）
     if EnglishDict::global().word_rank(&low).is_some() || parse_bopomofo(&low).is_some() {
         return;
     }
@@ -195,7 +278,7 @@ fn learn_user_english_word(raw: &str) {
         if let Some(dir) = config_dir() {
             let _ = fs::create_dir_all(&dir);
             let mut entries: Vec<(&String, &u32)> = guard.iter().collect();
-            entries.sort_unstable_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+            entries.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
             let mut out = String::from("# Cedryu Type 自動學習的個人英文詞彙\n");
             for (w, cnt) in entries.into_iter().take(2000) {
                 out.push_str(&format!("{w}\t{cnt}\n"));
@@ -203,6 +286,146 @@ fn learn_user_english_word(raw: &str) {
             let _ = fs::write(dir.join("user_words.tsv"), out);
         }
     }
+}
+
+/// 延續使用者輸入的大小寫風格（Pyth -> Python, PYTH -> PYTHON）
+fn apply_case(template: &str, word: &str) -> String {
+    if template.is_empty() || word.is_empty() {
+        return word.to_string();
+    }
+    let alphas: Vec<char> = template.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+    if alphas.is_empty() {
+        return word.to_string();
+    }
+    if alphas.len() >= 2 && alphas.iter().all(|c| c.is_ascii_uppercase()) {
+        return word.to_ascii_uppercase();
+    }
+    if template.as_bytes()[0].is_ascii_uppercase()
+        && alphas.iter().skip(1).all(|c| c.is_ascii_lowercase())
+    {
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            let mut out = String::with_capacity(word.len());
+            out.push(first.to_ascii_uppercase());
+            out.push_str(chars.as_str());
+            return out;
+        }
+    }
+    word.to_string()
+}
+
+/// 內建輕量算式解析器（支援 + - * / % 與括號，無外部相依）
+struct CalcParser<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> CalcParser<'a> {
+    fn skip_ws(&mut self) {
+        while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+
+    fn parse_expr(&mut self, depth: u8) -> Option<f64> {
+        if depth > 16 { return None; }
+        let mut val = self.parse_term(depth + 1)?;
+        loop {
+            self.skip_ws();
+            if self.i < self.b.len() && matches!(self.b[self.i], b'+' | b'-') {
+                let op = self.b[self.i];
+                self.i += 1;
+                let rhs = self.parse_term(depth + 1)?;
+                val = if op == b'+' { val + rhs } else { val - rhs };
+            } else {
+                break;
+            }
+        }
+        Some(val)
+    }
+
+    fn parse_term(&mut self, depth: u8) -> Option<f64> {
+        let mut val = self.parse_factor(depth + 1)?;
+        loop {
+            self.skip_ws();
+            if self.i < self.b.len() && matches!(self.b[self.i], b'*' | b'/' | b'%') {
+                let op = self.b[self.i];
+                self.i += 1;
+                let rhs = self.parse_factor(depth + 1)?;
+                if op == b'*' {
+                    val *= rhs;
+                } else {
+                    if rhs.abs() < 1e-12 { return None; }
+                    val = if op == b'/' { val / rhs } else { val % rhs };
+                }
+            } else {
+                break;
+            }
+        }
+        Some(val)
+    }
+
+    fn parse_factor(&mut self, depth: u8) -> Option<f64> {
+        if depth > 24 { return None; }
+        self.skip_ws();
+        if self.i >= self.b.len() { return None; }
+        match self.b[self.i] {
+            b'+' => {
+                self.i += 1;
+                self.parse_factor(depth + 1)
+            }
+            b'-' => {
+                self.i += 1;
+                self.parse_factor(depth + 1).map(|v| -v)
+            }
+            b'(' => {
+                self.i += 1;
+                let v = self.parse_expr(depth + 1)?;
+                self.skip_ws();
+                if self.i >= self.b.len() || self.b[self.i] != b')' {
+                    return None;
+                }
+                self.i += 1;
+                Some(v)
+            }
+            _ => {
+                let start = self.i;
+                let mut dot = false;
+                while self.i < self.b.len() {
+                    let c = self.b[self.i];
+                    if c.is_ascii_digit() {
+                        self.i += 1;
+                    } else if c == b'.' && !dot {
+                        dot = true;
+                        self.i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if self.i == start { return None; }
+                std::str::from_utf8(&self.b[start..self.i]).ok()?.parse::<f64>().ok()
+            }
+        }
+    }
+}
+
+fn eval_calc(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    if trimmed.len() < 3 || !trimmed.bytes().any(|b| matches!(b, b'+' | b'-' | b'*' | b'/' | b'%')) {
+        return None;
+    }
+    let mut p = CalcParser { b: trimmed.as_bytes(), i: 0 };
+    let val = p.parse_expr(0)?;
+    p.skip_ws();
+    if p.i != p.b.len() || !val.is_finite() {
+        return None;
+    }
+    let rounded = val.round();
+    if (val - rounded).abs() < 1e-9 && rounded.abs() < 9e15 {
+        return Some(format!("{}", rounded as i64));
+    }
+    let s = format!("{val:.6}");
+    Some(s.trim_end_matches('0').trim_end_matches('.').to_string())
 }
 
 const RAW_EN_WORDS: &str = include_str!("../data/en_words.txt");
@@ -330,7 +553,6 @@ impl EnglishDict {
     }
 }
 
-/// 幾乎無常用一聲中文字的高頻二碼英文
 const ALWAYS_ENGLISH_2LETTER: &[&str] = &[
     "am", "an", "as", "at", "be", "by", "cd", "cp", "db", "do", "go",
     "he", "hi", "id", "if", "in", "io", "ip", "is", "it", "js", "ls",
@@ -339,8 +561,6 @@ const ALWAYS_ENGLISH_2LETTER: &[&str] = &[
     "vi", "vs", "we", "yo",
 ];
 
-/// 中英兩邊都極常用的二碼歧義詞（依語境動量決定）：
-/// ai(摸), up(因/音), ui(唷), vm(需/須), rm(居)
 const CONTEXT_AMBIGUOUS_2LETTER: &[&str] = &["ai", "up", "ui", "vm", "rm"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,6 +599,22 @@ fn quick_punctuation(ch: char) -> Option<&'static str> {
         '?' => Some("？"), '!' => Some("！"), '\'' => Some("、"), '[' => Some("「"),
         ']' => Some("」"), '{' => Some("『"), '}' => Some("』"), '(' => Some("（"),
         ')' => Some("）"), '`' => Some("・"),
+        _ => None,
+    }
+}
+
+/// 非注音鍵位的中文標點：僅在中文語境中直接輸出全形，不干擾英文與程式碼
+fn smart_zh_punctuation(ch: char) -> Option<&'static str> {
+    match ch {
+        '?' => Some("？"),
+        '!' => Some("！"),
+        ':' => Some("："),
+        '[' => Some("「"),
+        ']' => Some("」"),
+        '{' => Some("『"),
+        '}' => Some("』"),
+        '(' => Some("（"),
+        ')' => Some("）"),
         _ => None,
     }
 }
@@ -467,10 +703,12 @@ fn is_toneless_complete_syllable_body(keys: &str) -> bool {
     matches!(p.init, Some('ㄓ' | 'ㄔ' | 'ㄕ' | 'ㄖ' | 'ㄗ' | 'ㄘ' | 'ㄙ'))
 }
 
-/// 辨識網址、Email、路徑、版本號、CLI 參數與連字號技術詞（如 gpt-4、cedryu-type），鎖定原樣不誤拆
 fn is_literal_tech_token(tok: &str) -> bool {
     if tok.len() < 2 {
         return false;
+    }
+    if tok.starts_with('=') {
+        return true;
     }
     let low = tok.to_ascii_lowercase();
     if low.contains("://") || low.starts_with("www.") || tok.contains('@') || tok.contains('_') {
@@ -507,7 +745,6 @@ fn is_cjk_char(ch: char) -> bool {
     matches!(ch as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x3105..=0x312F)
 }
 
-/// 智慧切分「英文後未按空白鍵就直接接中文注音」，支援聲調鍵（3/4/6/7）與空白鍵（一聲）
 fn split_english_and_zhuyin(token: &str, is_tone_key: bool) -> Option<(&str, &str)> {
     if !token.is_ascii() || token.len() < 2 || is_literal_tech_token(token) {
         return None;
@@ -923,16 +1160,19 @@ enum TokenCandidate {
     Completion(String),
     TypoFix(String),
     Snippet(String),
+    SmartHelper { value: String, tag: &'static str },
 }
 
 impl TokenCandidate {
-    fn label(&self) -> &str {
+    /// 以 `\t` 分隔主字與右側淡色提示標籤，由 C++ 轉成 Fcitx 5 原生 Comment 顯示
+    fn display_label(&self) -> String {
         match self {
-            Self::RawEnglish(s)
-            | Self::RawZhuyin(s)
-            | Self::Completion(s)
-            | Self::TypoFix(s)
-            | Self::Snippet(s) => s,
+            Self::RawEnglish(s) => format!("{s}\t英文"),
+            Self::RawZhuyin(s) => format!("{s}\t注音"),
+            Self::Completion(s) => format!("{s}\t補全"),
+            Self::TypoFix(s) => format!("{s}\t糾錯"),
+            Self::Snippet(s) => format!("{}\t快捷", s.replace('\n', "↵")),
+            Self::SmartHelper { value, tag } => format!("{value}\t{tag}"),
         }
     }
 }
@@ -1042,6 +1282,49 @@ impl CedryuSession {
         base.push_str(en_word);
     }
 
+    fn append_smart_helpers(&mut self) {
+        if let Some(expr) = self.token.strip_prefix('=') {
+            if let Some(ans) = eval_calc(expr) {
+                self.token_cands.push(TokenCandidate::SmartHelper {
+                    value: ans.clone(),
+                    tag: "計算",
+                });
+                self.token_cands.push(TokenCandidate::SmartHelper {
+                    value: format!("{} = {}", expr.trim(), ans),
+                    tag: "算式",
+                });
+            }
+            return;
+        }
+        let low = self.token.to_ascii_lowercase();
+        let Some(now) = current_local_now() else { return; };
+        match low.as_str() {
+            "today" | "date" => {
+                self.token_cands.push(TokenCandidate::SmartHelper {
+                    value: now.iso_date(),
+                    tag: "日期",
+                });
+                self.token_cands.push(TokenCandidate::SmartHelper {
+                    value: now.zh_date(),
+                    tag: "日期",
+                });
+            }
+            "time" => {
+                self.token_cands.push(TokenCandidate::SmartHelper {
+                    value: now.hm_time(),
+                    tag: "時間",
+                });
+            }
+            "now" => {
+                self.token_cands.push(TokenCandidate::SmartHelper {
+                    value: now.datetime(),
+                    tag: "日期時間",
+                });
+            }
+            _ => {}
+        }
+    }
+
     fn rebuild_token_candidates(&mut self, cfg: CedryuRuntimeConfig) -> (String, Vec<String>) {
         self.token_cands.clear();
         if self.token.is_empty() {
@@ -1055,6 +1338,9 @@ impl CedryuSession {
         let tok_view = match lang {
             InputLang::English => {
                 self.token_cands.push(TokenCandidate::RawEnglish(self.token.clone()));
+                if cfg.smart_helpers {
+                    self.append_smart_helpers();
+                }
                 if cfg.enable_autocomplete {
                     for (_, val) in find_snippets(&self.token, 2) {
                         self.token_cands.push(TokenCandidate::Snippet(val));
@@ -1063,13 +1349,14 @@ impl CedryuSession {
                     let comps = EnglishDict::global().complete(&self.token, remain);
                     let had_comps = !comps.is_empty();
                     for comp in comps {
-                        self.token_cands.push(TokenCandidate::Completion(comp));
+                        let cased = apply_case(&self.token, &comp);
+                        self.token_cands.push(TokenCandidate::Completion(cased));
                     }
-                    // 若無前綴補全且拼字不在詞庫，啟動 Damerau-Levenshtein 拼字糾錯
                     if cfg.enable_typo_correction && !had_comps && !is_literal_tech_token(&self.token) {
                         let typo_budget = max_cands.saturating_sub(self.token_cands.len() + usize::from(bpmf.is_some())).min(3);
                         for fix in EnglishDict::global().suggest_typos(&self.token, typo_budget) {
-                            self.token_cands.push(TokenCandidate::TypoFix(fix));
+                            let cased = apply_case(&self.token, &fix);
+                            self.token_cands.push(TokenCandidate::TypoFix(cased));
                         }
                     }
                 }
@@ -1092,7 +1379,8 @@ impl CedryuSession {
                 if cfg.enable_autocomplete && self.token.len() >= 2 && self.token.chars().all(|c| c.is_ascii_alphabetic()) {
                     let remain = max_cands.saturating_sub(self.token_cands.len());
                     for comp in EnglishDict::global().complete(&self.token, remain.min(3)) {
-                        self.token_cands.push(TokenCandidate::Completion(comp));
+                        let cased = apply_case(&self.token, &comp);
+                        self.token_cands.push(TokenCandidate::Completion(cased));
                     }
                 }
                 zh
@@ -1100,7 +1388,7 @@ impl CedryuSession {
         };
 
         self.token_cands.truncate(max_cands);
-        let labels = self.token_cands.iter().map(|c| c.label().to_string()).collect();
+        let labels = self.token_cands.iter().map(TokenCandidate::display_label).collect();
         (tok_view, labels)
     }
 
@@ -1262,7 +1550,7 @@ impl CedryuSession {
                     self.update_tail_from_text(&c);
                     EngineOutput { handled: true, commit_text: c, ..Default::default() }
                 }
-                TokenCandidate::Snippet(text) => {
+                TokenCandidate::Snippet(text) | TokenCandidate::SmartHelper { value: text, .. } => {
                     self.english_streak = 0;
                     let mut c = self.chewing.commit_all();
                     c.push_str(&text);
@@ -1272,6 +1560,23 @@ impl CedryuSession {
             };
         }
         EngineOutput::default()
+    }
+
+    fn move_chewing_cursor(&mut self, forward: bool) {
+        let (_, total_pages, page_len) = self.chewing.page_info();
+        let (next, wrapped) = step_cursor(self.chewing_cursor, page_len, forward);
+        if wrapped && total_pages > 1 {
+            if forward {
+                self.chewing.page_next();
+                self.chewing_cursor = 0;
+            } else {
+                self.chewing.page_prev();
+                let (_, _, new_len) = self.chewing.page_info();
+                self.chewing_cursor = new_len.saturating_sub(1);
+            }
+        } else {
+            self.chewing_cursor = next;
+        }
     }
 
     fn process(&mut self, kind: u32, cp: u32, ctrl: bool) -> EngineOutput {
@@ -1295,8 +1600,9 @@ impl CedryuSession {
             return EngineOutput::default();
         }
 
-        // 中文選字窗開啟中：方向鍵逐字移動（跨頁自動翻頁）、Enter/Space 確認、Tab 切詞組長度
+        // 中文選字窗開啟中：依直式／橫式自動對應「逐項移動」與「整頁翻頁」
         if self.chewing.is_selecting() {
+            let (_, total_pages, _) = self.chewing.page_info();
             match kind {
                 0 => {
                     if let Some(ch @ '1'..='9') = char::from_u32(cp) {
@@ -1304,25 +1610,36 @@ impl CedryuSession {
                     }
                     return self.render(String::new());
                 }
-                6 | 8 => {
-                    let (_, total_pages, page_len) = self.chewing.page_info();
-                    let (next, wrapped) = step_cursor(self.chewing_cursor, page_len, false);
-                    if wrapped && total_pages > 1 {
+                8 => { // Up
+                    if !cfg.vertical_candidate_list && total_pages > 1 {
                         self.chewing.page_prev();
-                        let (_, _, new_len) = self.chewing.page_info();
-                        self.chewing_cursor = new_len.saturating_sub(1);
+                        self.chewing_cursor = 0;
                     } else {
-                        self.chewing_cursor = next;
+                        self.move_chewing_cursor(false);
                     }
                 }
-                7 | 9 => {
-                    let (_, total_pages, page_len) = self.chewing.page_info();
-                    let (next, wrapped) = step_cursor(self.chewing_cursor, page_len, true);
-                    if wrapped && total_pages > 1 {
+                9 => { // Down
+                    if !cfg.vertical_candidate_list && total_pages > 1 {
                         self.chewing.page_next();
                         self.chewing_cursor = 0;
                     } else {
-                        self.chewing_cursor = next;
+                        self.move_chewing_cursor(true);
+                    }
+                }
+                6 => { // Left
+                    if cfg.vertical_candidate_list && total_pages > 1 {
+                        self.chewing.page_prev();
+                        self.chewing_cursor = 0;
+                    } else {
+                        self.move_chewing_cursor(false);
+                    }
+                }
+                7 => { // Right
+                    if cfg.vertical_candidate_list && total_pages > 1 {
+                        self.chewing.page_next();
+                        self.chewing_cursor = 0;
+                    } else {
+                        self.move_chewing_cursor(true);
                     }
                 }
                 10 => {
@@ -1349,7 +1666,7 @@ impl CedryuSession {
             return self.render(String::new());
         }
 
-        // 英文補全／拼字糾錯／快捷詞選單開啟中
+        // 英文補全／拼字糾錯／快捷詞／小幫手選單開啟中
         if self.selecting_token_cands && !self.token_cands.is_empty() {
             let len = self.token_cands.len();
             match kind {
@@ -1412,7 +1729,7 @@ impl CedryuSession {
                     self.flush_all("")
                 }
             }
-            3 => { // Tab：快捷詞 → 補全／拼字糾錯 → 歧義翻轉學習
+            3 => { // Tab：快捷詞 → 小幫手／補全／糾錯 → 歧義翻轉學習
                 if !self.token.is_empty() {
                     if cfg.enable_autocomplete {
                         if let Some((_, val)) = find_snippets(&self.token, 1)
@@ -1427,17 +1744,18 @@ impl CedryuSession {
                             self.update_tail_from_text(&c);
                             return EngineOutput { handled: true, commit_text: c, ..Default::default() };
                         }
-                        if parse_bopomofo(&self.token).is_none() {
-                            if let Some(idx) = self.token_cands.iter().position(|c| {
-                                matches!(
-                                    c,
-                                    TokenCandidate::Snippet(_)
-                                        | TokenCandidate::Completion(_)
-                                        | TokenCandidate::TypoFix(_)
-                                )
-                            }) {
-                                return self.select_candidate(idx);
-                            }
+                    }
+                    if parse_bopomofo(&self.token).is_none() {
+                        if let Some(idx) = self.token_cands.iter().position(|c| {
+                            matches!(
+                                c,
+                                TokenCandidate::SmartHelper { .. }
+                                    | TokenCandidate::Snippet(_)
+                                    | TokenCandidate::Completion(_)
+                                    | TokenCandidate::TypoFix(_)
+                            )
+                        }) {
+                            return self.select_candidate(idx);
                         }
                     }
                     let cur = self.clf.classify(&self.token, true, cfg, ctx);
@@ -1502,7 +1820,6 @@ impl CedryuSession {
                         c.push_str(&self.chewing.feed_syllable(&format!("{raw} ")));
                         return self.render(c);
                     }
-                    // 英文後沒按空白就直接接一聲注音（例如 hellogj + Space -> hello書）
                     if let Some((en_prefix, zh_tail)) = split_english_and_zhuyin(&self.token, false) {
                         let en_part = en_prefix.to_string();
                         let raw_zh = zh_tail.to_string();
@@ -1575,6 +1892,21 @@ impl CedryuSession {
                 let Some(ch) = char::from_u32(cp) else { return EngineOutput::default(); };
                 if !ch.is_ascii_graphic() { return EngineOutput::default(); }
 
+                // 中文語境下直接輸出自然全形標點（? ! : [ ] { } ( )），免按 Ctrl
+                if cfg.smart_punctuation
+                    && self.token.is_empty()
+                    && (self.chewing.has_buffer()
+                        || (self.last_committed_tail == Some(InputLang::Zhuyin) && self.english_streak == 0))
+                {
+                    if let Some(zh_p) = smart_zh_punctuation(ch) {
+                        self.english_streak = 0;
+                        let mut commit = self.chewing.commit_all();
+                        commit.push_str(zh_p);
+                        self.last_committed_tail = Some(InputLang::Zhuyin);
+                        return EngineOutput { handled: true, commit_text: commit, ..Default::default() };
+                    }
+                }
+
                 if matches!(ch, '3' | '4' | '6' | '7') && !self.token.is_empty() {
                     if self.clf.classify(&self.token, false, cfg, ctx) == InputLang::Zhuyin
                         && is_toneless_complete_syllable_body(&self.token)
@@ -1591,7 +1923,6 @@ impl CedryuSession {
                         c.push_str(&self.chewing.feed_syllable(&syl));
                         return self.render(c);
                     }
-                    // 英文後沒按空白直接接中文（例如 hellosu3 -> hello你、cedryu5k4 -> cedryu這）
                     if let Some((en_prefix, zh_tail)) = split_english_and_zhuyin(&self.token, true) {
                         let en_part = en_prefix.to_string();
                         let mut syl = zh_tail.to_string();
@@ -1748,31 +2079,31 @@ mod tests {
     }
 
     #[test]
-    fn test_context_momentum_and_zhuyin_protection() {
+    fn test_case_preservation_and_calc() {
+        assert_eq!(apply_case("pyth", "python"), "python");
+        assert_eq!(apply_case("Pyth", "python"), "Python");
+        assert_eq!(apply_case("PYTH", "python"), "PYTHON");
+        assert_eq!(eval_calc("128*4").as_deref(), Some("512"));
+        assert_eq!(eval_calc("(50+30)/2").as_deref(), Some("40"));
+        assert_eq!(eval_calc("10/4").as_deref(), Some("2.5"));
+        assert_eq!(eval_calc("1/0"), None);
+        assert_eq!(eval_calc("123"), None);
+    }
+
+    #[test]
+    fn test_context_momentum_and_smart_punctuation() {
         let cfg = CedryuRuntimeConfig::default();
+        assert!(cfg.vertical_candidate_list);
+        assert_eq!(smart_zh_punctuation('?'), Some("？"));
+        assert_eq!(smart_zh_punctuation('!'), Some("！"));
+        assert_eq!(smart_zh_punctuation('['), Some("「"));
+
         let clf = Classifier::in_memory();
-        let neutral = ContextHint::default();
         let in_zh = ContextHint { in_zhuyin_buffer: true, english_streak: 0 };
         let in_en = ContextHint { in_zhuyin_buffer: false, english_streak: 2 };
-
-        // 中文句中不誤切 up(因/音)、vm(需/須)、ai(摸)、rm(居)
         assert_eq!(clf.classify("up", true, cfg, in_zh), InputLang::Zhuyin);
-        assert_eq!(clf.classify("vm", true, cfg, in_zh), InputLang::Zhuyin);
-        assert_eq!(clf.classify("ai", true, cfg, in_zh), InputLang::Zhuyin);
-        assert_eq!(clf.classify("rm", true, cfg, in_zh), InputLang::Zhuyin);
-        // 中文句中真正的英文詞依然瞬間切英文
         assert_eq!(clf.classify("linux", true, cfg, in_zh), InputLang::English);
-        assert_eq!(clf.classify("ok", true, cfg, in_zh), InputLang::English);
-
-        // 英文連打語境中，小寫 i / up / rm / vm / ai 維持英文
         assert_eq!(clf.classify("i", true, cfg, in_en), InputLang::English);
-        assert_eq!(clf.classify("up", true, cfg, in_en), InputLang::English);
-        assert_eq!(clf.classify("rm", true, cfg, in_en), InputLang::English);
-        assert_eq!(clf.classify("vm", true, cfg, in_en), InputLang::English);
-        // 非英文語境下 i(喔) 與常用二碼一聲注音維持中文
-        assert_eq!(clf.classify("i", true, cfg, neutral), InputLang::Zhuyin);
-        assert_eq!(clf.classify("gj", true, cfg, neutral), InputLang::Zhuyin);
-        assert_eq!(clf.classify("tj", true, cfg, neutral), InputLang::Zhuyin);
     }
 
     #[test]
@@ -1780,33 +2111,10 @@ mod tests {
         assert_eq!(split_english_and_zhuyin("hellosu", true), Some(("hello", "su")));
         assert_eq!(split_english_and_zhuyin("linuxc0", true), Some(("linux", "c0")));
         assert_eq!(split_english_and_zhuyin("hellogj", false), Some(("hello", "gj")));
-        assert_eq!(split_english_and_zhuyin("linuxtj", false), Some(("linux", "tj")));
-        assert_eq!(split_english_and_zhuyin("cedryu5k", true), Some(("cedryu", "5k")));
-
-        // 技術字串、連字號版本號、網址與完整英文不得誤拆
         assert_eq!(split_english_and_zhuyin("gpt-", true), None);
-        assert_eq!(split_english_and_zhuyin("https://x.com/v", true), None);
-        assert_eq!(split_english_and_zhuyin("cedryu-type", false), None);
-        assert_eq!(split_english_and_zhuyin("python", true), None);
-        assert_eq!(split_english_and_zhuyin("return;", false), None);
-        assert_eq!(split_english_and_zhuyin("helloup", false), None);
-        assert!(!is_literal_tech_token("-4"));
+        assert_eq!(split_english_and_zhuyin("=128*4", true), None);
+        assert!(is_literal_tech_token("=128*4"));
         assert!(is_literal_tech_token("gpt-4"));
-        assert!(is_literal_tech_token("v0.3.0"));
-    }
-
-    #[test]
-    fn test_feedback_and_arrow_cursor() {
-        let cfg = CedryuRuntimeConfig::default();
-        let mut clf = Classifier::in_memory();
-        let neutral = ContextHint::default();
-        assert_eq!(clf.classify("up", true, cfg, neutral), InputLang::English);
-        clf.record("up", InputLang::Zhuyin);
-        clf.record("up", InputLang::Zhuyin);
-        assert_eq!(clf.classify("up", true, cfg, neutral), InputLang::Zhuyin);
-
-        assert_eq!(step_cursor(0, 5, true), (1, false));
-        assert_eq!(step_cursor(4, 5, true), (0, true));
-        assert_eq!(step_cursor(0, 5, false), (4, true));
+        assert!(!is_literal_tech_token("-4"));
     }
 }

@@ -26,12 +26,18 @@
 
 FCITX_CONFIGURATION(
     CedryuConfig,
+    fcitx::Option<bool> verticalCandidateList{
+        this, "VerticalCandidateList", "直式候選字視窗（預設開啟）/ Vertical Candidate List", true};
     fcitx::Option<bool> autoSwitchEnglish{
         this, "AutoSwitchEnglish", "自動切換英文（免按 Shift）/ Auto-switch English", true};
     fcitx::Option<bool> enableAutocomplete{
         this, "EnableAutocomplete", "英文自動補全與快捷詞（Tab）/ Autocomplete & Snippets", true};
     fcitx::Option<bool> enableTypoCorrection{
         this, "EnableTypoCorrection", "英文拼字自動糾錯（Tab）/ Smart Typo Correction", true};
+    fcitx::Option<bool> smartPunctuation{
+        this, "SmartPunctuation", "中文語境自動全形標點（? ! : ( ) [ ]）/ Smart Punctuation", true};
+    fcitx::Option<bool> smartHelpers{
+        this, "SmartHelpers", "智慧小幫手（日期時間、=算式計算）/ Smart Date & Calc Helpers", true};
     fcitx::Option<bool> autoSpaceZhEn{
         this, "AutoSpaceZhEn", "中英混排自動補空白（盤古之白）/ Auto-space ZH & EN", false};
     fcitx::Option<bool> enableQuickPunctuation{
@@ -59,30 +65,39 @@ private:
 };
 
 void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factory,
-                 const CedryuOutput *out, int pageSize);
+                 const CedryuOutput *out, int pageSize, bool verticalList);
 
 class CedryuCandidateWord : public fcitx::CandidateWord {
 public:
-    CedryuCandidateWord(std::string text, size_t idx,
-                        fcitx::FactoryFor<CedryuState> *factory, int pageSize)
-        : fcitx::CandidateWord(fcitx::Text(std::move(text))),
-          idx_(idx), factory_(factory), pageSize_(pageSize) {}
+    CedryuCandidateWord(std::string raw, size_t idx,
+                        fcitx::FactoryFor<CedryuState> *factory, int pageSize,
+                        bool verticalList)
+        : idx_(idx), factory_(factory), pageSize_(pageSize), verticalList_(verticalList) {
+        auto tab = raw.find('\t');
+        if (tab != std::string::npos) {
+            setText(fcitx::Text(raw.substr(0, tab)));
+            setComment(fcitx::Text(raw.substr(tab + 1)));
+        } else {
+            setText(fcitx::Text(std::move(raw)));
+        }
+    }
 
     void select(fcitx::InputContext *ic) const override {
         auto *state = ic->propertyFor(factory_);
         std::unique_ptr<CedryuOutput, OutputDel> out(cedryu_select_candidate(state->session(), idx_));
         if (out && out->handled) {
-            applyOutput(ic, factory_, out.get(), pageSize_);
+            applyOutput(ic, factory_, out.get(), pageSize_, verticalList_);
         }
     }
 private:
     size_t idx_;
     fcitx::FactoryFor<CedryuState> *factory_;
     int pageSize_;
+    bool verticalList_;
 };
 
 void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factory,
-                 const CedryuOutput *out, int pageSize) {
+                 const CedryuOutput *out, int pageSize, bool verticalList) {
     if (out->commit_text && out->commit_text[0] != '\0') {
         ic->commitString(out->commit_text);
     }
@@ -105,6 +120,8 @@ void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factor
             int clamped = std::clamp(pageSize, 5, 9);
             auto list = std::make_unique<fcitx::CommonCandidateList>();
             list->setPageSize(clamped);
+            list->setLayoutHint(verticalList ? fcitx::CandidateLayoutHint::Vertical
+                                             : fcitx::CandidateLayoutHint::Horizontal);
             fcitx::KeyList selKeys;
             for (int i = 0; i < clamped; ++i) {
                 selKeys.emplace_back(static_cast<fcitx::KeySym>(FcitxKey_1 + i));
@@ -114,7 +131,7 @@ void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factor
             for (size_t i = 0; i < out->candidate_count; ++i) {
                 if (out->candidates[i] && out->candidates[i][0] != '\0') {
                     list->append(std::make_unique<CedryuCandidateWord>(
-                        out->candidates[i], i, factory, clamped));
+                        out->candidates[i], i, factory, clamped, verticalList));
                     ++added;
                 }
             }
@@ -204,7 +221,9 @@ public:
         if (!out || !out->handled) return;
 
         keyEvent.filterAndAccept();
-        applyOutput(ic, &factory_, out.get(), config_.candidatePageSize.value());
+        applyOutput(ic, &factory_, out.get(),
+                    config_.candidatePageSize.value(),
+                    config_.verticalCandidateList.value());
     }
 
     void reset(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override {
@@ -223,9 +242,12 @@ public:
 private:
     void syncRustConfig() const {
         CedryuRuntimeConfig cfg{};
+        cfg.vertical_candidate_list = config_.verticalCandidateList.value();
         cfg.auto_switch_english = config_.autoSwitchEnglish.value();
         cfg.enable_autocomplete = config_.enableAutocomplete.value();
         cfg.enable_typo_correction = config_.enableTypoCorrection.value();
+        cfg.smart_punctuation = config_.smartPunctuation.value();
+        cfg.smart_helpers = config_.smartHelpers.value();
         cfg.auto_space_zh_en = config_.autoSpaceZhEn.value();
         cfg.enable_quick_punctuation = config_.enableQuickPunctuation.value();
         cfg.candidate_page_size = static_cast<uint32_t>(config_.candidatePageSize.value());
