@@ -193,6 +193,7 @@ jobs:
             $vc = $LASTEXITCODE
             if ($vc -eq -1978335192) {
               Write-Host "⚠️ winget validate passed with warnings only (0x8A150028)."
+              $global:LASTEXITCODE = 0
             } elseif ($vc -ne 0) {
               throw "winget validate failed ($vc)"
             }
