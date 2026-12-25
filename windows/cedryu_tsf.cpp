@@ -640,10 +640,11 @@ private:
         if (alt || win) return false;
 
         bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         out_ctrl = ctrl;
 
-        // 保留 Ctrl+Space 及所有 Ctrl+字母/數字快捷鍵
-        if (ctrl && (vk == VK_SPACE || (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))) {
+        // 保留 Ctrl+Space、Ctrl+字母快捷鍵；無 Shift 時也保留 Ctrl+數字（保留 Ctrl+Shift+1/9/0 給 ! ( )）
+        if (ctrl && (vk == VK_SPACE || (vk >= 'A' && vk <= 'Z') || (!shift && vk >= '0' && vk <= '9'))) {
             return false;
         }
 
@@ -657,7 +658,7 @@ private:
 
         uint32_t mapped = cedryu::win::map_win_vk(vk);
         if (mapped != CEDRYU_KEY_CHAR) {
-            if (!composing_) return false;
+            if (ctrl || !composing_) return false;
             out_kind = mapped;
             out_cp = 0;
             return true;
@@ -665,11 +666,29 @@ private:
 
         BYTE ks[256]{};
         if (!GetKeyboardState(ks)) return false;
+        if (ctrl) {
+            // 清除 Ctrl 狀態再呼叫 ToUnicode，否則標點鍵會回傳 0 或控制碼（如 0x1B）
+            ks[VK_CONTROL] = 0;
+            ks[VK_LCONTROL] = 0;
+            ks[VK_RCONTROL] = 0;
+        }
         wchar_t buf[4]{};
         UINT sc = static_cast<UINT>((lParam >> 16) & 0xFF);
         UINT flags = is_test ? 4u : 0u; // 測試階段不修改 dead-key 狀態
         int rc = ToUnicode(static_cast<UINT>(vk), sc, ks, buf, 4, flags);
         if (rc == 1 && buf[0] >= 0x20 && buf[0] != 0x7F) {
+            if (ctrl) {
+                // 只攔截核心支援的快速標點，避免誤吞 Ctrl+- / Ctrl+= 等縮放快捷鍵
+                switch (buf[0]) {
+                    case L',': case L'.': case L';': case L':':
+                    case L'?': case L'!': case L'\'': case L'[':
+                    case L']': case L'{': case L'}': case L'(':
+                    case L')': case L'`':
+                        break;
+                    default:
+                        return false;
+                }
+            }
             out_kind = CEDRYU_KEY_CHAR;
             out_cp = static_cast<uint32_t>(buf[0]);
             return true;

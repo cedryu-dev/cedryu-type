@@ -1,3 +1,5 @@
+#include <fcitx-utils/event.h>
+#include <ctime>
 /*
  * Copyright 2026 Cedryu Type Contributors
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -185,7 +187,15 @@ public:
 
     void keyEvent(const fcitx::InputMethodEntry &entry, fcitx::KeyEvent &keyEvent) override {
         FCITX_UNUSED(entry);
-        if (keyEvent.isRelease()) return;
+        auto *ic = keyEvent.inputContext();
+        if (keyEvent.isRelease()) {
+            const auto sym = keyEvent.key().sym();
+            if ((sym == FcitxKey_Control_L || sym == FcitxKey_Control_R) &&
+                pendingCommitIc_.get() == ic && !pendingCommitText_.empty()) {
+                scheduleDeferredCommit(ic, 10000ULL);
+            }
+            return;
+        }
 
         const auto &key = keyEvent.key();
         if (key.isModifier() ||
@@ -214,21 +224,48 @@ public:
             if (cp == 0) return;
         }
 
-        auto *ic = keyEvent.inputContext();
+        if (!ctrl && pendingCommitIc_.get() == ic && !pendingCommitText_.empty()) {
+            flushPendingCommit();
+        }
         auto *state = ic->propertyFor(&factory_);
         std::unique_ptr<CedryuOutput, OutputDel> out(
             cedryu_process_key(state->session(), kind, cp, ctrl));
         if (!out || !out->handled) return;
 
         keyEvent.filterAndAccept();
-        applyOutput(ic, &factory_, out.get(),
-                    config_.candidatePageSize.value(),
-                    config_.verticalCandidateList.value());
+        if (ctrl && out->commit_text && out->commit_text[0] != '\0') {
+            if (pendingCommitIc_.get() != ic) {
+                flushPendingCommit();
+                pendingCommitIc_ = ic->watch();
+            }
+            if (pendingCommitTimer_) {
+                pendingCommitTimer_->setEnabled(false);
+            }
+            pendingCommitText_ += out->commit_text;
+            if (out->preedit_text && out->preedit_text[0] != '\0') {
+                char *saved = out->commit_text;
+                out->commit_text = nullptr;
+                applyOutput(ic, &factory_, out.get(),
+                            config_.candidatePageSize.value(),
+                            config_.verticalCandidateList.value());
+                out->commit_text = saved;
+            } else {
+                showPendingPreedit(ic);
+            }
+        } else {
+            applyOutput(ic, &factory_, out.get(),
+                        config_.candidatePageSize.value(),
+                        config_.verticalCandidateList.value());
+        }
     }
 
     void reset(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override {
         FCITX_UNUSED(entry);
         auto *ic = event.inputContext();
+        if (pendingCommitIc_.get() == ic) {
+            if (pendingCommitTimer_) pendingCommitTimer_->setEnabled(false);
+            pendingCommitText_.clear();
+        }
         ic->propertyFor(&factory_)->reset();
         ic->inputPanel().reset();
         ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
@@ -255,9 +292,57 @@ private:
         cedryu_set_config(cfg);
     }
 
+    void flushPendingCommit() {
+        if (pendingCommitTimer_) {
+            pendingCommitTimer_->setEnabled(false);
+        }
+        if (auto *target = pendingCommitIc_.get(); target && !pendingCommitText_.empty()) {
+            std::string text = std::move(pendingCommitText_);
+            pendingCommitText_.clear();
+            target->inputPanel().reset();
+            target->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+            target->updatePreedit();
+            target->commitString(text);
+        } else {
+            pendingCommitText_.clear();
+        }
+    }
+
+    void showPendingPreedit(fcitx::InputContext *ic) {
+        auto &panel = ic->inputPanel();
+        panel.reset();
+        fcitx::Text preedit(pendingCommitText_, fcitx::TextFormatFlag::Underline);
+        preedit.setCursor(static_cast<int>(preedit.textLength()));
+        if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
+            panel.setClientPreedit(preedit);
+        } else {
+            panel.setPreedit(preedit);
+        }
+        ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+        ic->updatePreedit();
+    }
+
+    void scheduleDeferredCommit(fcitx::InputContext *ic, uint64_t delayUsec) {
+        pendingCommitIc_ = ic->watch();
+        struct timespec ts {};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t targetUsec = static_cast<uint64_t>(ts.tv_sec) * 1000000ULL +
+                              static_cast<uint64_t>(ts.tv_nsec) / 1000ULL + delayUsec;
+        pendingCommitTimer_ = instance_->eventLoop().addTimeEvent(
+            CLOCK_MONOTONIC, targetUsec, 1000,
+            [this](fcitx::EventSourceTime *event, uint64_t) {
+                if (event) event->setEnabled(false);
+                flushPendingCommit();
+                return true;
+            });
+    }
+
     fcitx::Instance *instance_;
     CedryuConfig config_;
     fcitx::FactoryFor<CedryuState> factory_;
+    fcitx::TrackableObjectReference<fcitx::InputContext> pendingCommitIc_;
+    std::string pendingCommitText_;
+    std::unique_ptr<fcitx::EventSourceTime> pendingCommitTimer_;
 };
 
 class CedryuEngineFactory : public fcitx::AddonFactory {
