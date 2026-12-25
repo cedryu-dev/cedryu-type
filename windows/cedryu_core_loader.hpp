@@ -53,6 +53,15 @@ inline std::wstring utf8_to_utf16(const char *s) {
     return out;
 }
 
+inline std::string utf16_to_utf8(const wchar_t *s, int len) {
+    if (!s || len <= 0) return {};
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, s, len, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string out(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s, len, out.data(), bytes, nullptr, nullptr);
+    return out;
+}
+
 inline int32_t utf8_offset_to_utf16(const char *s, int32_t byte_offset) {
     if (byte_offset < 0) return -1;
     if (!s || byte_offset == 0) return 0;
@@ -99,6 +108,7 @@ public:
         session_new_ = reinterpret_cast<FnNew>(GetProcAddress(mod_, "cedryu_session_new"));
         session_free_ = reinterpret_cast<FnFree>(GetProcAddress(mod_, "cedryu_session_free"));
         session_reset_ = reinterpret_cast<FnReset>(GetProcAddress(mod_, "cedryu_session_reset"));
+        set_surrounding_ = reinterpret_cast<FnSetSurrounding>(GetProcAddress(mod_, "cedryu_session_set_surrounding"));
         process_key_ = reinterpret_cast<FnProcessKey>(GetProcAddress(mod_, "cedryu_process_key"));
         select_cand_ = reinterpret_cast<FnSelectCand>(GetProcAddress(mod_, "cedryu_select_candidate"));
         output_free_ = reinterpret_cast<FnOutputFree>(GetProcAddress(mod_, "cedryu_output_free"));
@@ -112,6 +122,7 @@ public:
     }
 
     void unload() {
+        set_surrounding_ = nullptr;
         if (mod_) {
             FreeLibrary(mod_);
             mod_ = nullptr;
@@ -140,6 +151,12 @@ public:
         if (session_reset_ && s) session_reset_(s);
     }
 
+    bool has_surrounding_api() const { return set_surrounding_ != nullptr; }
+
+    void set_surrounding(CedryuSession *s, const std::string &before_utf8) const {
+        if (set_surrounding_ && s) set_surrounding_(s, before_utf8.c_str());
+    }
+
     KeyResult process_key(CedryuSession *s, uint32_t kind, uint32_t codepoint, bool ctrl) const {
         if (!process_key_ || !output_free_ || !s) return {};
         return convert_and_free(process_key_(s, kind, codepoint, ctrl));
@@ -156,6 +173,7 @@ private:
     using FnNew = CedryuSession *(*)();
     using FnFree = void (*)(CedryuSession *);
     using FnReset = void (*)(CedryuSession *);
+    using FnSetSurrounding = void (*)(CedryuSession *, const char *);
     using FnProcessKey = CedryuOutput *(*)(CedryuSession *, uint32_t, uint32_t, bool);
     using FnSelectCand = CedryuOutput *(*)(CedryuSession *, size_t);
     using FnOutputFree = void (*)(CedryuOutput *);
@@ -190,6 +208,7 @@ private:
     FnNew session_new_ = nullptr;
     FnFree session_free_ = nullptr;
     FnReset session_reset_ = nullptr;
+    FnSetSurrounding set_surrounding_ = nullptr;
     FnProcessKey process_key_ = nullptr;
     FnSelectCand select_cand_ = nullptr;
     FnOutputFree output_free_ = nullptr;

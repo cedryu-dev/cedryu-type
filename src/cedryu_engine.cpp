@@ -15,6 +15,7 @@
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
+#include <fcitx/surroundingtext.h>
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/inputpanel.h>
@@ -25,6 +26,24 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+
+static std::string utf8TailBeforeCursor(const std::string &text, size_t cursorChars, size_t maxChars) {
+    if (maxChars == 0 || cursorChars == 0 || text.empty()) return {};
+    if (maxChars > 64) maxChars = 64;
+    size_t ring[64]{};
+    size_t count = 0, i = 0;
+    while (i < text.size() && count < cursorChars) {
+        ring[count % maxChars] = i;
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        size_t step = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+        if (i + step > text.size()) break;
+        i += step;
+        ++count;
+    }
+    if (count == 0) return {};
+    size_t startByte = ring[(count - std::min(count, maxChars)) % maxChars];
+    return text.substr(startByte, i - startByte);
+}
 
 FCITX_CONFIGURATION(
     CedryuConfig,
@@ -228,6 +247,14 @@ public:
             flushPendingCommit();
         }
         auto *state = ic->propertyFor(&factory_);
+        if (!ctrl && ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) {
+            const auto &st = ic->surroundingText();
+            if (st.isValid()) {
+                unsigned int caret = std::min(st.cursor(), st.anchor());
+                std::string before = utf8TailBeforeCursor(st.text(), caret, 16);
+                cedryu_session_set_surrounding(state->session(), before.c_str());
+            }
+        }
         std::unique_ptr<CedryuOutput, OutputDel> out(
             cedryu_process_key(state->session(), kind, cp, ctrl));
         if (!out || !out->handled) return;

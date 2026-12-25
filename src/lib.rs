@@ -1597,6 +1597,7 @@ pub struct CedryuSession {
     english_streak: u8,
     jp_streak: u8,
     last_committed_tail: Option<InputLang>,
+    last_committed_text: String,
     last_raw: String,
     last_lang: Option<InputLang>,
 }
@@ -1621,6 +1622,7 @@ impl CedryuSession {
             english_streak: 0,
             jp_streak: 0,
             last_committed_tail: None,
+            last_committed_text: String::new(),
             last_raw: String::new(),
             last_lang: None,
         }
@@ -1637,6 +1639,7 @@ impl CedryuSession {
         self.english_streak = 0;
         self.jp_streak = 0;
         self.last_committed_tail = None;
+        self.last_committed_text.clear();
         self.chewing.clear();
     }
 
@@ -1660,6 +1663,75 @@ impl CedryuSession {
             } else {
                 self.last_committed_tail = None;
             }
+        }
+    }
+
+    fn mark_japanese_tail(&mut self, committed: &str) {
+        if let Some(last) = committed.chars().last() {
+            if japanese::is_kana_char(last) || is_cjk_char(last) {
+                self.last_committed_tail = Some(InputLang::Japanese);
+            }
+        }
+    }
+
+    fn record_committed_text(&mut self, committed: &str) {
+        if committed.is_empty() { return; }
+        self.last_committed_text.push_str(committed);
+        let cnt = self.last_committed_text.chars().count();
+        if cnt > 16 {
+            let cut = char_to_byte(&self.last_committed_text, cnt - 16);
+            self.last_committed_text.drain(..cut);
+        }
+    }
+
+    fn set_surrounding(&mut self, before: &str) {
+        if !self.token.is_empty() || self.chewing.has_buffer() { return; }
+        if before.is_empty() {
+            self.last_committed_tail = None;
+            self.english_streak = 0; self.jp_streak = 0;
+            self.last_committed_text.clear();
+            return;
+        }
+        if !self.last_committed_text.is_empty() && before.ends_with(&self.last_committed_text) { return; }
+        self.last_committed_text.clear();
+        let after_nl = before.rsplit(['\n', '\r']).next().unwrap_or(before);
+        let cnt = after_nl.chars().count();
+        let tail = if cnt > 16 { &after_nl[char_to_byte(after_nl, cnt - 16)..] } else { after_nl };
+        let Some(last) = tail.chars().last() else {
+            self.last_committed_tail = None; self.english_streak = 0; self.jp_streak = 0; return;
+        };
+        if last == ' ' || last == '\t' {
+            let tr = tail.trim_end_matches([' ', '\t']);
+            if let Some(prev) = tr.chars().last() {
+                if prev.is_ascii_alphanumeric() {
+                    self.last_committed_tail = Some(InputLang::English);
+                    self.english_streak = self.english_streak.max(1); self.jp_streak = 0; return;
+                }
+                if japanese::is_kana_char(prev) {
+                    self.last_committed_tail = Some(InputLang::Japanese);
+                    self.jp_streak = self.jp_streak.max(1); self.english_streak = 0; return;
+                }
+            }
+            self.last_committed_tail = None; self.english_streak = 0; self.jp_streak = 0; return;
+        }
+        if japanese::is_kana_char(last) {
+            self.last_committed_tail = Some(InputLang::Japanese);
+            self.jp_streak = self.jp_streak.max(1); self.english_streak = 0;
+        } else if is_cjk_char(last) {
+            let cs: Vec<char> = tail.chars().collect();
+            let win: String = cs[cs.len().saturating_sub(4)..cs.len() - 1].iter().collect();
+            if japanese::has_kana(&win) {
+                self.last_committed_tail = Some(InputLang::Japanese);
+                self.jp_streak = self.jp_streak.max(1); self.english_streak = 0;
+            } else {
+                self.last_committed_tail = Some(InputLang::Zhuyin);
+                self.english_streak = 0; self.jp_streak = 0;
+            }
+        } else if last.is_ascii_alphanumeric() {
+            self.last_committed_tail = Some(InputLang::English);
+            self.english_streak = self.english_streak.max(1); self.jp_streak = 0;
+        } else {
+            self.last_committed_tail = None; self.english_streak = 0; self.jp_streak = 0;
         }
     }
 
@@ -1807,6 +1879,7 @@ impl CedryuSession {
 
     fn render(&mut self, commit_text: String) -> EngineOutput {
         self.update_tail_from_text(&commit_text);
+        self.record_committed_text(&commit_text);
         let cfg = current_config();
         let buf = self.chewing.buffer_text();
         let cur_byte = char_to_byte(&buf, self.chewing.cursor_char_pos());
@@ -1905,6 +1978,7 @@ impl CedryuSession {
         self.chewing_cursor = 0;
         self.token_cands.clear();
         let mut commit = String::new();
+        let mut skip_zh_learn = false;
         if !self.token.is_empty() {
             let raw = std::mem::take(&mut self.token);
             let lang = self.clf.classify(&raw, true, cfg, ctx);
@@ -1913,6 +1987,7 @@ impl CedryuSession {
             match lang {
                 InputLang::Zhuyin => {
                     self.english_streak = 0;
+                    self.jp_streak = 0;
                     if cfg.auto_space_zh_en && self.last_committed_tail == Some(InputLang::English) {
                         commit.push(' ');
                     }
@@ -1922,6 +1997,7 @@ impl CedryuSession {
                     if trailing != " " { commit.push_str(trailing); }
                 }
                 InputLang::Japanese => {
+                    skip_zh_learn = true;
                     self.english_streak = 0;
                     self.jp_streak = self.jp_streak.saturating_add(1).min(8);
                     commit.push_str(&self.chewing.commit_all());
@@ -1947,15 +2023,18 @@ impl CedryuSession {
             }
         } else {
             self.english_streak = 0;
+            self.jp_streak = 0;
             if cfg.auto_space_zh_en && self.last_committed_tail == Some(InputLang::English) {
                 commit.push(' ');
             }
             commit.push_str(&self.chewing.commit_all());
             commit.push_str(trailing);
         }
-        learn_user_chinese_phrase(&commit);
+        if !skip_zh_learn { learn_user_chinese_phrase(&commit); }
         self.phrase_preds.clear();
         self.update_tail_from_text(&commit);
+        if skip_zh_learn { self.mark_japanese_tail(&commit); }
+        self.record_committed_text(&commit);
         EngineOutput { handled: true, commit_text: commit, ..Default::default() }
     }
 
@@ -1967,7 +2046,9 @@ impl CedryuSession {
                     return EngineOutput { handled: true, ..Default::default() };
                 }
                 self.english_streak = 0;
+                self.jp_streak = 0;
                 self.update_tail_from_text(val);
+                self.record_committed_text(val);
                 return EngineOutput { handled: true, commit_text: val.clone(), ..Default::default() };
             }
             return EngineOutput { handled: true, ..Default::default() };
@@ -1977,8 +2058,10 @@ impl CedryuSession {
                 self.phrase_preds.clear();
                 self.chewing.clear();
                 self.english_streak = 0;
+                self.jp_streak = 0;
                 learn_user_chinese_phrase(&pred);
                 self.update_tail_from_text(&pred);
+                self.record_committed_text(&pred);
                 return EngineOutput { handled: true, commit_text: pred, ..Default::default() };
             }
         }
@@ -1986,6 +2069,7 @@ impl CedryuSession {
             self.chewing.choose_in_page(local_idx);
             self.chewing_cursor = 0;
             self.english_streak = 0;
+            self.jp_streak = 0;
             let commit = self.chewing.drain_commit();
             return self.render(commit);
         }
@@ -1998,6 +2082,7 @@ impl CedryuSession {
                 TokenCandidate::RawZhuyin(_) => {
                     if local_idx > 0 { self.clf.record(&raw, InputLang::Zhuyin); }
                     self.english_streak = 0;
+                    self.jp_streak = 0;
                     self.last_raw = raw.clone();
                     self.last_lang = Some(InputLang::Zhuyin);
                     let mut c = String::new();
@@ -2011,21 +2096,25 @@ impl CedryuSession {
                     if local_idx > 0 { self.clf.record(&raw, InputLang::English); }
                     learn_user_english_word(&w);
                     self.english_streak = self.english_streak.saturating_add(1).min(8);
+                    self.jp_streak = 0;
                     self.last_raw = raw;
                     self.last_lang = Some(InputLang::English);
                     let mut c = self.chewing.commit_all();
                     self.join_zh_en(cfg, &mut c, &w);
                     self.update_tail_from_text(&c);
+                    self.record_committed_text(&c);
                     EngineOutput { handled: true, commit_text: c, ..Default::default() }
                 }
                 TokenCandidate::Completion(w) | TokenCandidate::TypoFix(w) => {
                     self.english_streak = self.english_streak.saturating_add(1).min(8);
+                    self.jp_streak = 0;
                     self.last_raw = w.clone();
                     self.last_lang = Some(InputLang::English);
                     let mut c = self.chewing.commit_all();
                     self.join_zh_en(cfg, &mut c, &w);
                     c.push(' ');
                     self.update_tail_from_text(&c);
+                    self.record_committed_text(&c);
                     EngineOutput { handled: true, commit_text: c, ..Default::default() }
                 }
                 TokenCandidate::Japanese(jp) => {
@@ -2036,13 +2125,17 @@ impl CedryuSession {
                     let mut c = self.chewing.commit_all();
                     c.push_str(&jp);
                     self.update_tail_from_text(&c);
+                    self.mark_japanese_tail(&c);
+                    self.record_committed_text(&c);
                     EngineOutput { handled: true, commit_text: c, ..Default::default() }
                 }
                 TokenCandidate::Snippet(text) | TokenCandidate::SmartHelper { value: text, .. } => {
                     self.english_streak = 0;
+                    self.jp_streak = 0;
                     let mut c = self.chewing.commit_all();
                     c.push_str(&text);
                     self.update_tail_from_text(&c);
+                    self.record_committed_text(&c);
                     EngineOutput { handled: true, commit_text: c, ..Default::default() }
                 }
             };
@@ -2325,6 +2418,7 @@ impl CedryuSession {
                             let mut c = self.chewing.commit_all();
                             self.join_zh_en(cfg, &mut c, &raw);
                             self.update_tail_from_text(&c);
+                            self.record_committed_text(&c);
                             EngineOutput { handled: true, commit_text: c, ..Default::default() }
                         }
                         InputLang::Zhuyin => {
@@ -2347,6 +2441,8 @@ impl CedryuSession {
                                 .unwrap_or_else(|| japanese::romaji_to_hiragana(&raw));
                             c.push_str(&jp);
                             self.update_tail_from_text(&c);
+                            self.mark_japanese_tail(&c);
+                            self.record_committed_text(&c);
                             EngineOutput { handled: true, commit_text: c, ..Default::default() }
                         }
                     };
@@ -2373,6 +2469,7 @@ impl CedryuSession {
                     if lang == InputLang::Zhuyin && is_toneless_complete_syllable_body(&self.token) {
                         let raw = std::mem::take(&mut self.token);
                         self.english_streak = 0;
+                        self.jp_streak = 0;
                         self.last_raw = raw.clone();
                         self.last_lang = Some(InputLang::Zhuyin);
                         let mut c = String::new();
@@ -2390,6 +2487,7 @@ impl CedryuSession {
                         self.selecting_token_cands = false;
                         self.token_cursor = 0;
                         self.english_streak = 0;
+                        self.jp_streak = 0;
                         learn_user_english_word(&en_part);
 
                         let mut committed = self.chewing.commit_all();
@@ -2413,6 +2511,7 @@ impl CedryuSession {
                             self.token.clear();
                             self.token_cands.clear();
                             self.english_streak = 0;
+                            self.jp_streak = 0;
                             self.last_raw = reordered.clone();
                             self.last_lang = Some(InputLang::Zhuyin);
                             let mut c = String::new();
@@ -2656,6 +2755,14 @@ pub extern "C" fn cedryu_session_reset(s: *mut CedryuSession) {
 }
 
 #[no_mangle]
+pub extern "C" fn cedryu_session_set_surrounding(s: *mut CedryuSession, before_utf8: *const c_char) {
+    let Some(s) = (unsafe { s.as_mut() }) else { return; };
+    if before_utf8.is_null() { return; }
+    let Ok(text) = (unsafe { CStr::from_ptr(before_utf8) }).to_str() else { return; };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { s.set_surrounding(text); }));
+}
+
+#[no_mangle]
 pub extern "C" fn cedryu_process_key(s: *mut CedryuSession, kind: u32, cp: u32, ctrl: bool) -> *mut CedryuOutput {
     let Some(s) = (unsafe { s.as_mut() }) else { return into_c_output(EngineOutput::default()); };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process(kind, cp, ctrl)))
@@ -2788,4 +2895,37 @@ fn test_japanese_romaji_and_kana_context_detection() {
     // Tone key in Zhuyin must still lock to Zhuyin
     assert_eq!(japanese::romaji_to_hiragana("arigatou"), "ありがとう");
     assert_eq!(japanese::hiragana_to_katakana("ぱそこん"), "パソコン");
+}
+
+#[cfg(test)]
+#[test]
+fn test_surrounding_text_and_jp_phrase_isolation() {
+    let mut s = CedryuSession::new();
+    s.clf = Classifier::in_memory();
+    s.reset();
+    let cfg = current_config();
+    s.set_surrounding("こんにちは");
+    for p in ["wa", "no", "to", "desu"] {
+        assert_eq!(s.clf.classify(p, true, cfg, s.context_hint()), InputLang::Japanese, "particle {p}");
+    }
+    s.set_surrounding("hello ");
+    assert_eq!(s.clf.classify("to", true, cfg, s.context_hint()), InputLang::English);
+    s.set_surrounding("今天天氣");
+    assert_ne!(s.clf.classify("ni", true, cfg, s.context_hint()), InputLang::Japanese);
+    s.set_surrounding("わたしは今");
+    assert_eq!(s.clf.classify("de", true, cfg, s.context_hint()), InputLang::Japanese);
+    s.token = "w".to_string();
+    s.set_surrounding("hello ");
+    assert_eq!(s.last_committed_tail, Some(InputLang::Japanese));
+    s.token.clear();
+    s.reset();
+    assert_eq!(s.flush_all_for_test("watashi"), "私");
+    s.set_surrounding("私");
+    assert_eq!(s.clf.classify("wa", true, cfg, s.context_hint()), InputLang::Japanese);
+    s.reset();
+    s.set_surrounding("私");
+    assert_ne!(s.clf.classify("wa", true, cfg, s.context_hint()), InputLang::Japanese);
+    let before = user_phrases_lock().read().unwrap().get("大丈夫").copied();
+    assert_eq!(s.flush_all_for_test("daijoubu"), "大丈夫");
+    assert_eq!(before, user_phrases_lock().read().unwrap().get("大丈夫").copied());
 }

@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <new>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1163,6 +1164,10 @@ public:
             return S_OK;
         }
 
+        if (!ctrl && !composing_ && core_.has_surrounding_api()) {
+            sync_surrounding_text(pic);
+        }
+
         cedryu::win::KeyResult res = core_.process_key(session_, kind, cp, ctrl);
         if (!res.handled) {
             return S_OK;
@@ -1715,6 +1720,73 @@ private:
             return true;
         }
         return false;
+    }
+
+    class ReadSurroundingSession final : public ITfEditSession {
+    public:
+        ReadSurroundingSession(ITfContext *ctx, std::wstring *outText, bool *outOk)
+            : ref_count_(1), ctx_(ctx), outText_(outText), outOk_(outOk) { ctx_->AddRef(); }
+        ~ReadSurroundingSession() { ctx_->Release(); }
+
+        STDMETHODIMP QueryInterface(REFIID riid, void **ppvObj) override {
+            if (!ppvObj) return E_INVALIDARG;
+            if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+                *ppvObj = static_cast<ITfEditSession *>(this);
+                AddRef();
+                return S_OK;
+            }
+            *ppvObj = nullptr;
+            return E_NOINTERFACE;
+        }
+        STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(ref_count_.fetch_add(1) + 1); }
+        STDMETHODIMP_(ULONG) Release() override {
+            LONG c = ref_count_.fetch_sub(1) - 1;
+            if (c == 0) delete this;
+            return static_cast<ULONG>(c);
+        }
+        STDMETHODIMP DoEditSession(TfEditCookie ec) override {
+            TF_SELECTION sel{};
+            ULONG fetched = 0;
+            if (FAILED(ctx_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1 || !sel.range)
+                return S_OK;
+            ITfRange *before = nullptr;
+            if (SUCCEEDED(sel.range->Clone(&before)) && before) {
+                before->Collapse(ec, TF_ANCHOR_START);
+                LONG shifted = 0;
+                before->ShiftStart(ec, -16, &shifted, nullptr);
+                wchar_t buf[32]{};
+                ULONG cch = 0;
+                if (SUCCEEDED(before->GetText(ec, 0, buf, 31, &cch))) {
+                    size_t start = (cch > 0 && buf[0] >= 0xDC00 && buf[0] <= 0xDFFF) ? 1 : 0;
+                    if (cch > start) outText_->assign(buf + start, cch - start);
+                    else outText_->clear();
+                    *outOk_ = true;
+                }
+                before->Release();
+            }
+            sel.range->Release();
+            return S_OK;
+        }
+    private:
+        std::atomic<LONG> ref_count_;
+        ITfContext *ctx_;
+        std::wstring *outText_;
+        bool *outOk_;
+    };
+
+    void sync_surrounding_text(ITfContext *pic) {
+        if (!pic || !session_ || !core_.has_surrounding_api()) return;
+        std::wstring before;
+        bool ok = false;
+        auto *es = new (std::nothrow) ReadSurroundingSession(pic, &before, &ok);
+        if (!es) return;
+        HRESULT hrSession = S_OK;
+        HRESULT hr = pic->RequestEditSession(client_id_, es, TF_ES_SYNC | TF_ES_READ, &hrSession);
+        es->Release();
+        if (SUCCEEDED(hr) && SUCCEEDED(hrSession) && ok) {
+            std::string utf8 = cedryu::win::utf16_to_utf8(before.c_str(), static_cast<int>(before.size()));
+            core_.set_surrounding(session_, utf8);
+        }
     }
 
     void apply_result(ITfContext *pic, cedryu::win::KeyResult res) {
