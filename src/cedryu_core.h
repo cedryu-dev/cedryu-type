@@ -69,6 +69,7 @@ CEDRYU_API void cedryu_reload_user_data(void);
 CEDRYU_API CedryuSession *cedryu_session_new(void);
 CEDRYU_API void cedryu_session_free(CedryuSession *session);
 CEDRYU_API void cedryu_session_reset(CedryuSession *session);
+CEDRYU_API void cedryu_session_set_surrounding(CedryuSession *session, const char *before_utf8);
 CEDRYU_API CedryuOutput *cedryu_process_key(CedryuSession *session, uint32_t kind, uint32_t codepoint, bool ctrl);
 CEDRYU_API CedryuOutput *cedryu_select_candidate(CedryuSession *session, size_t local_index);
 CEDRYU_API void cedryu_output_free(CedryuOutput *out);
