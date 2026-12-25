@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+
+PackageIdentifier: Cedryu.CedryuType
+PackageVersion: 0.5.0
+InstallerType: inno
+Scope: machine
+ElevationRequirement: elevationRequired
+UpgradeBehavior: install
+ProductCode: '{07FBBE66-F8C5-49DD-9A5D-744E9DE2456D}_is1'
+ReleaseDate: 2026-12-25
+Dependencies:
+  PackageDependencies:
+    - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.0/cedryu-type-setup-x64.exe
+    InstallerSha256: 2AB2C2B3E21790892E8FB74710FE268FE76D1321B1B6B218FE9E8C3794D29A02
+ManifestType: installer
+ManifestVersion: 1.12.0
