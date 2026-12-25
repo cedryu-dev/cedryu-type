@@ -159,7 +159,6 @@ private:
                 }
             }
         }
-        // Always free memory inside cedryu_core.dll to stay within the same allocator.
         output_free_(raw);
         return res;
     }

@@ -4,3 +4,6 @@
 *.o
 *~
 .DS_Store
+
+/windows/dist/
+*.zip

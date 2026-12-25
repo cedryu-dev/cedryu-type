@@ -1,4 +1,4 @@
-name: Cross-Distro Build & Test
+name: Cross-Platform Build & Test
 
 on:
   push:
@@ -6,6 +6,10 @@ on:
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   ubuntu:
@@ -49,3 +53,107 @@ jobs:
         run: cargo test --verbose
       - name: Build & stage install
         run: DESTDIR="$PWD/stage" ./build_and_install.sh
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Ensure Ninja and stable Rust
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+          rustup default stable
+          rustc --version
+          cmake --version
+          ninja --version
+
+      - name: Build libchewing (v0.11.0)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git clone --depth 1 --branch v0.11.0 https://github.com/chewing/libchewing.git C:\libchewing-src
+          Push-Location C:\libchewing-src
+          cmake --preset rust-release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF --install-prefix C:\libchewing-out
+          cmake --build build --target install
+          Pop-Location
+
+          $libDir = "C:\libchewing-out\lib"
+          $binDir = "C:\libchewing-out\bin"
+          if (-not (Test-Path "$libDir\chewing.lib")) {
+            $altLib = Get-ChildItem -Path$libDir -Filter "*chewing*.lib" | Select-Object -First 1
+            if (-not $altLib) { throw "找不到 chewing .lib 於 $libDir" }
+            Copy-Item $altLib.FullName "$libDir\chewing.lib" -Force
+          }
+
+          $dll = Get-ChildItem -Path @($binDir,$libDir) -Filter "*chewing*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $dataDir = "C:\libchewing-out\share\libchewing"
+          if (-not (Test-Path $dataDir)) {$foundData = Get-ChildItem -Path "C:\libchewing-out" -Recurse -Filter "tsi.dat" | Select-Object -First 1
+            if ($foundData) { $dataDir =$foundData.DirectoryName }
+          }
+
+          "CHEWING_LIB_DIR=$libDir" \vert{} Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($dll) {
+            "CHEWING_DLL_PATH=$($dll.FullName)" \vert{} Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            $dll.DirectoryName \vert{} Out-File -FilePath$env:GITHUB_PATH -Append -Encoding utf8
+          }
+          if (Test-Path $dataDir) {
+            "CHEWING_DATA_DIR=$dataDir" \vert{} Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "CHEWING_PATH=$dataDir" \vert{} Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      - name: Run Rust unit tests on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:RUSTFLAGS = "-L native=$($env:CHEWING_LIB_DIR)"
+          cargo test --verbose
+
+      - name: Build Windows shared core bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\windows\build_windows.ps1
+          if ($env:CHEWING_DATA_DIR -and (Test-Path$env:CHEWING_DATA_DIR)) {
+            Copy-Item -Path $env:CHEWING_DATA_DIR -Destination "windows\dist\chewing_data" -Recurse -Force
+          }
+          Copy-Item "LICENSE" "windows\dist\LICENSE.txt" -Force
+          Copy-Item "windows\README.md" "windows\dist\README.md" -Force
+
+      - name: Run Windows C++ DLL smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cl.exe /nologo /std:c++17 /EHsc /utf-8 windows\smoke_test.cpp /Fo:target\smoke_test.obj /Fe:target\cedryu_smoke_test.exe
+          $env:PATH = "$PWD\windows\dist;$env:PATH"
+          if (Test-Path "$PWD\windows\dist\chewing_data") {
+            $env:CHEWING_PATH = "$PWD\windows\dist\chewing_data"
+          }
+          .\target\cedryu_smoke_test.exe "$PWD\windows\dist\cedryu_core.dll"
+
+      - name: Package Windows bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Compress-Archive -Path "windows\dist\*" -DestinationPath "cedryu-type-windows-x64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cedryu-type-windows-x64
+          path: cedryu-type-windows-x64.zip
+          retention-days: 30
+
+      - name: Attach Windows bundle to GitHub Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag =$env:GITHUB_REF_NAME
+          gh release upload $tag cedryu-type-windows-x64.zip --clobber

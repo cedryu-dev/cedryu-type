@@ -38,7 +38,6 @@ try {
     }
 
     Write-Host "✅ 完成！輸出位置：$DistDir"
-    Write-Host "   執行時期請確保 chewing.dll 與 libchewing 字典目錄 (CHEWING_PATH) 一併部署。"
 }
 finally {
     Pop-Location
