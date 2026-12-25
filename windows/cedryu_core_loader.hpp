@@ -12,9 +12,15 @@
 #error "This header is intended for Windows builds."
 #endif
 
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,6 +53,16 @@ inline std::wstring utf8_to_utf16(const char *s) {
     return out;
 }
 
+inline int32_t utf8_offset_to_utf16(const char *s, int32_t byte_offset) {
+    if (byte_offset < 0) return -1;
+    if (!s || byte_offset == 0) return 0;
+    size_t max_len = std::strlen(s);
+    size_t clamped = static_cast<size_t>(byte_offset);
+    if (clamped > max_len) clamped = max_len;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, s, static_cast<int>(clamped), nullptr, 0);
+    return wlen >= 0 ? static_cast<int32_t>(wlen) : -1;
+}
+
 inline uint32_t map_win_vk(WPARAM vk) {
     switch (vk) {
         case VK_BACK:   return CEDRYU_KEY_BACKSPACE;
@@ -70,7 +86,12 @@ public:
 
     bool load(const std::wstring &dll_path = L"cedryu_core.dll") {
         unload();
-        mod_ = LoadLibraryW(dll_path.c_str());
+        bool has_dir = dll_path.find_first_of(L"\\/") != std::wstring::npos;
+        if (has_dir) {
+            mod_ = LoadLibraryExW(dll_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        } else {
+            mod_ = LoadLibraryW(dll_path.c_str());
+        }
         if (!mod_) return false;
 
         set_config_ = reinterpret_cast<FnSetConfig>(GetProcAddress(mod_, "cedryu_set_config"));
@@ -143,10 +164,10 @@ private:
         KeyResult res;
         if (!raw) return res;
         res.handled = raw->handled;
-        res.cursor_pos = raw->cursor_pos;
         res.candidate_cursor = raw->candidate_cursor;
         res.commit_text = utf8_to_utf16(raw->commit_text);
         res.preedit_text = utf8_to_utf16(raw->preedit_text);
+        res.cursor_pos = utf8_offset_to_utf16(raw->preedit_text, raw->cursor_pos);
         if (raw->candidates && raw->candidate_count > 0) {
             res.candidates.reserve(raw->candidate_count);
             for (size_t i = 0; i < raw->candidate_count; ++i) {

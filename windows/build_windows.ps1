@@ -37,6 +37,23 @@ try {
         Copy-Item $env:CHEWING_DLL_PATH $DistDir -Force
     }
 
+    if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
+        Write-Host "==> 編譯 Windows TSF 前端 cedryu_tsf.dll..."
+        New-Item -ItemType Directory -Force -Path "target" | Out-Null
+        cl.exe /nologo /LD /O2 /MT /std:c++17 /EHsc /utf-8 `
+            windows\cedryu_tsf.cpp `
+            /Fo:target\cedryu_tsf.obj `
+            /Fe:"$DistDir\cedryu_tsf.dll" `
+            /link /DEF:windows\cedryu_tsf.def /IMPLIB:target\cedryu_tsf.lib `
+            ole32.lib oleaut32.lib uuid.lib advapi32.lib user32.lib gdi32.lib
+        if ($LASTEXITCODE -ne 0) {
+            throw "cedryu_tsf.dll 編譯失敗 (exit code: $LASTEXITCODE)"
+        }
+        Copy-Item "windows\register_tsf.ps1" $DistDir -Force
+    } else {
+        Write-Host "未偵測到 cl.exe，略過編譯 cedryu_tsf.dll（請於 MSVC 開發者提示字元執行）。"
+    }
+
     Write-Host "完成！輸出位置：$DistDir"
 }
 finally {
