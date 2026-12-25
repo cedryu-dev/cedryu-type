@@ -247,6 +247,7 @@ public:
             flushPendingCommit();
         }
         auto *state = ic->propertyFor(&factory_);
+        cedryu_session_set_app(state->session(), ic->program().c_str());
         if (!ctrl && ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) {
             const auto &st = ic->surroundingText();
             if (st.isValid()) {

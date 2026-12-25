@@ -109,6 +109,7 @@ public:
         session_free_ = reinterpret_cast<FnFree>(GetProcAddress(mod_, "cedryu_session_free"));
         session_reset_ = reinterpret_cast<FnReset>(GetProcAddress(mod_, "cedryu_session_reset"));
         set_surrounding_ = reinterpret_cast<FnSetSurrounding>(GetProcAddress(mod_, "cedryu_session_set_surrounding"));
+        set_app_ = reinterpret_cast<FnSetApp>(GetProcAddress(mod_, "cedryu_session_set_app"));
         process_key_ = reinterpret_cast<FnProcessKey>(GetProcAddress(mod_, "cedryu_process_key"));
         select_cand_ = reinterpret_cast<FnSelectCand>(GetProcAddress(mod_, "cedryu_select_candidate"));
         output_free_ = reinterpret_cast<FnOutputFree>(GetProcAddress(mod_, "cedryu_output_free"));
@@ -123,6 +124,7 @@ public:
 
     void unload() {
         set_surrounding_ = nullptr;
+        set_app_ = nullptr;
         if (mod_) {
             FreeLibrary(mod_);
             mod_ = nullptr;
@@ -157,6 +159,10 @@ public:
         if (set_surrounding_ && s) set_surrounding_(s, before_utf8.c_str());
     }
 
+    void set_app(CedryuSession *s, const std::string &app_utf8) const {
+        if (set_app_ && s) set_app_(s, app_utf8.c_str());
+    }
+
     KeyResult process_key(CedryuSession *s, uint32_t kind, uint32_t codepoint, bool ctrl) const {
         if (!process_key_ || !output_free_ || !s) return {};
         return convert_and_free(process_key_(s, kind, codepoint, ctrl));
@@ -174,6 +180,7 @@ private:
     using FnFree = void (*)(CedryuSession *);
     using FnReset = void (*)(CedryuSession *);
     using FnSetSurrounding = void (*)(CedryuSession *, const char *);
+    using FnSetApp = void (*)(CedryuSession *, const char *);
     using FnProcessKey = CedryuOutput *(*)(CedryuSession *, uint32_t, uint32_t, bool);
     using FnSelectCand = CedryuOutput *(*)(CedryuSession *, size_t);
     using FnOutputFree = void (*)(CedryuOutput *);
@@ -209,6 +216,7 @@ private:
     FnFree session_free_ = nullptr;
     FnReset session_reset_ = nullptr;
     FnSetSurrounding set_surrounding_ = nullptr;
+    FnSetApp set_app_ = nullptr;
     FnProcessKey process_key_ = nullptr;
     FnSelectCand select_cand_ = nullptr;
     FnOutputFree output_free_ = nullptr;

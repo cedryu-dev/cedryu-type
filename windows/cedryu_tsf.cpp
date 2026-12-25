@@ -1410,6 +1410,13 @@ private:
 
         apply_loaded_config(true);
         session_ = core_.new_session();
+        if (session_) {
+            wchar_t exePath[MAX_PATH] = {};
+            DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+            if (n > 0 && n < MAX_PATH) {
+                core_.set_app(session_, cedryu::win::utf16_to_utf8(exePath, static_cast<int>(n)));
+            }
+        }
     }
 
     void apply_loaded_config(bool force) {
