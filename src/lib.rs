@@ -202,6 +202,7 @@ impl Default for CedryuRuntimeConfig {
 static GLOBAL_CONFIG: OnceLock<RwLock<CedryuRuntimeConfig>> = OnceLock::new();
 static GLOBAL_SNIPPETS: OnceLock<RwLock<Vec<(String, String)>>> = OnceLock::new();
 static GLOBAL_USER_WORDS: OnceLock<RwLock<HashMap<String, u32>>> = OnceLock::new();
+static GLOBAL_USER_PHRASES: OnceLock<RwLock<HashMap<String, u32>>> = OnceLock::new();
 static ENGLISH_DICT: OnceLock<EnglishDict> = OnceLock::new();
 
 fn config_lock() -> &'static RwLock<CedryuRuntimeConfig> {
@@ -344,6 +345,238 @@ fn learn_user_english_word(raw: &str) {
 }
 
 /// 延續使用者輸入的大小寫風格（Pyth -> Python, PYTH -> PYTHON）
+fn load_user_phrases_from_disk() -> HashMap<String, u32> {
+    let Some(dir) = config_dir() else { return HashMap::new(); };
+    let path = dir.join("user_phrases.tsv");
+    let Ok(content) = fs::read_to_string(&path) else { return HashMap::new(); };
+    let mut map = HashMap::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
+        if let Some((phrase, cnt)) = trimmed.split_once('\t') {
+            if let Ok(n) = cnt.parse::<u32>() {
+                let p = phrase.trim();
+                let len = p.chars().count();
+                if (2..=12).contains(&len) && p.chars().all(is_cjk_char) {
+                    map.insert(p.to_string(), n);
+                }
+            }
+        }
+    }
+    map
+}
+
+fn user_phrases_lock() -> &'static RwLock<HashMap<String, u32>> {
+    GLOBAL_USER_PHRASES.get_or_init(|| RwLock::new(load_user_phrases_from_disk()))
+}
+
+fn learn_user_chinese_phrase(committed: &str) {
+    let mut run = String::new();
+    let mut learned: Vec<String> = Vec::new();
+    for ch in committed.chars() {
+        if is_cjk_char(ch) {
+            run.push(ch);
+        } else {
+            let len = run.chars().count();
+            if (2..=12).contains(&len) {
+                learned.push(std::mem::take(&mut run));
+            } else {
+                run.clear();
+            }
+        }
+    }
+    let len = run.chars().count();
+    if (2..=12).contains(&len) {
+        learned.push(run);
+    }
+    if learned.is_empty() { return; }
+
+    if let Ok(mut guard) = user_phrases_lock().write() {
+        for phrase in learned {
+            let entry = guard.entry(phrase).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+        if let Some(dir) = config_dir() {
+            let _ = fs::create_dir_all(&dir);
+            let mut entries: Vec<(&String, &u32)> = guard.iter().collect();
+            entries.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            let mut out = String::from("# Cedryu Type 自動學習的個人中文詞句\n");
+            for (phrase, cnt) in entries.into_iter().take(2000) {
+                out.push_str(&format!("{phrase}\t{cnt}\n"));
+            }
+            let _ = fs::write(dir.join("user_phrases.tsv"), out);
+        }
+    }
+}
+
+fn predict_chinese_phrases(prefix: &str, limit: usize) -> Vec<String> {
+    let pref_len = prefix.chars().count();
+    if pref_len == 0 || pref_len >= 12 || limit == 0 || !prefix.chars().all(is_cjk_char) {
+        return Vec::new();
+    }
+    let Ok(guard) = user_phrases_lock().read() else { return Vec::new(); };
+    let mut hits: Vec<(&String, u32)> = guard
+        .iter()
+        .filter(|(p, _)| p.as_str() != prefix && p.starts_with(prefix))
+        .map(|(p, &cnt)| (p, cnt))
+        .collect();
+    hits.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.len().cmp(&b.0.len())));
+    hits.into_iter().take(limit).map(|(p, _)| p.clone()).collect()
+}
+
+fn dachen_slot(ch: char) -> Option<u8> {
+    let b = map_dachen(ch)?;
+    if "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ".contains(b) {
+        Some(1)
+    } else if matches!(b, 'ㄧ' | 'ㄨ' | 'ㄩ') {
+        Some(2)
+    } else if "ㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ".contains(b) {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+/// 亂序注音重排（例如 us -> su「ㄋㄧ」、lc -> cl「ㄏㄠ」、j85 -> 5j8「ㄓㄨㄚ」）
+fn reorder_bopomofo(keys: &str) -> Option<String> {
+    if !(2..=3).contains(&keys.len()) || !keys.is_ascii() {
+        return None;
+    }
+    let (mut ik, mut mk, mut fk) = (None, None, None);
+    for ch in keys.chars() {
+        let low = ch.to_ascii_lowercase();
+        match dachen_slot(low)? {
+            1 => { if ik.is_some() { return None; } ik = Some(low); }
+            2 => { if mk.is_some() { return None; } mk = Some(low); }
+            3 => { if fk.is_some() { return None; } fk = Some(low); }
+            _ => return None,
+        }
+    }
+    let mut out = String::with_capacity(3);
+    if let Some(c) = ik { out.push(c); }
+    if let Some(c) = mk { out.push(c); }
+    if let Some(c) = fk { out.push(c); }
+    if is_toneless_complete_syllable_body(&out) { Some(out) } else { None }
+}
+
+/// 亂序注音 + 自動刪除單一冗餘誤鍵（例如 dcl -> cl「ㄏㄠ」、sux -> su「ㄋㄧ」）
+fn repair_zhuyin_keys(keys: &str) -> Option<String> {
+    if !(2..=4).contains(&keys.len()) || !keys.is_ascii() {
+        return None;
+    }
+    let low = keys.to_ascii_lowercase();
+    if low.len() <= 3 {
+        if let Some(reordered) = reorder_bopomofo(&low) {
+            return Some(reordered);
+        }
+    }
+    if (3..=4).contains(&low.len()) {
+        let bytes = low.as_bytes();
+        // 優先 1：相鄰同位鍵（如 dcl 誤按 d 改按 c），保留較晚輸入的鍵
+        for i in 0..bytes.len() - 1 {
+            let s1 = dachen_slot(bytes[i] as char);
+            let s2 = dachen_slot(bytes[i + 1] as char);
+            if s1.is_some() && s1 == s2 {
+                let sub = format!("{}{}", &low[..i], &low[i + 1..]);
+                if is_toneless_complete_syllable_body(&sub) {
+                    return Some(sub);
+                }
+            }
+        }
+        // 優先 2：誤觸尾鍵（如 sux -> su、clx -> cl）
+        let pref = &low[..low.len() - 1];
+        if is_toneless_complete_syllable_body(pref) {
+            return Some(pref.to_string());
+        }
+        // 優先 3：刪除單一誤鍵後成為順序正確的有效音節
+        for i in (0..bytes.len()).rev() {
+            let sub = format!("{}{}", &low[..i], &low[i + 1..]);
+            if is_toneless_complete_syllable_body(&sub) {
+                return Some(sub);
+            }
+        }
+        // 優先 4：刪除單一誤鍵後可重排為有效音節
+        for i in (0..bytes.len()).rev() {
+            let sub = format!("{}{}", &low[..i], &low[i + 1..]);
+            if let Some(reordered) = reorder_bopomofo(&sub) {
+                return Some(reordered);
+            }
+        }
+    }
+    None
+}
+
+struct SymbolCategory {
+    name: &'static str,
+    items: &'static [&'static str],
+}
+
+const SYMBOL_CATEGORIES: &[SymbolCategory] = &[
+    SymbolCategory {
+        name: "標點",
+        items: &["，", "。", "、", "？", "！", "：", "；", "……", "——"],
+    },
+    SymbolCategory {
+        name: "括號",
+        items: &["「」", "『』", "（）", "【】", "《》", "〈〉", "“”", "‘’", "〔〕"],
+    },
+    SymbolCategory {
+        name: "箭頭數學",
+        items: &["→", "←", "↑", "↓", "↔", "±", "×", "÷", "≈"],
+    },
+    SymbolCategory {
+        name: "常用符號",
+        items: &["・", "～", "★", "☆", "✅", "⚠️", "❌", "✨", "℃"],
+    },
+];
+
+#[derive(Clone)]
+struct SymbolPanelState {
+    cat_idx: usize, // 0..4 為符號分類，4 為快捷文字本
+    cursor: usize,
+    items: Vec<(String, String)>,
+}
+
+impl SymbolPanelState {
+    fn open_category(cat_idx: usize) -> Self {
+        let total_cats = SYMBOL_CATEGORIES.len() + 1;
+        let idx = cat_idx % total_cats;
+        let mut items = Vec::new();
+        if idx < SYMBOL_CATEGORIES.len() {
+            let cat = &SYMBOL_CATEGORIES[idx];
+            for &sym in cat.items {
+                items.push((sym.to_string(), cat.name.to_string()));
+            }
+        } else {
+            if let Ok(guard) = snippets_lock().read() {
+                for (trig, val) in guard.iter().take(9) {
+                    let expanded = expand_dynamic_vars(val);
+                    items.push((expanded, format!("快捷:{trig}")));
+                }
+            }
+            if items.is_empty() {
+                items.push(("（尚未設定快捷詞）".to_string(), "提示".to_string()));
+            }
+        }
+        Self { cat_idx: idx, cursor: 0, items }
+    }
+
+    fn header_preedit(&self) -> String {
+        if self.cat_idx < SYMBOL_CATEGORIES.len() {
+            format!("符號［{}］Tab換類 / Space快捷本", SYMBOL_CATEGORIES[self.cat_idx].name)
+        } else {
+            "快捷文字本［Tab換類］".to_string()
+        }
+    }
+
+    fn display_labels(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .map(|(v, tag)| format!("{}\t{tag}", v.replace('\n', "↵")))
+            .collect()
+    }
+}
+
 fn apply_case(template: &str, word: &str) -> String {
     if template.is_empty() || word.is_empty() {
         return word.to_string();
@@ -758,11 +991,85 @@ fn is_toneless_complete_syllable_body(keys: &str) -> bool {
     matches!(p.init, Some('ㄓ' | 'ㄔ' | 'ㄕ' | 'ㄖ' | 'ㄗ' | 'ㄘ' | 'ㄙ'))
 }
 
+fn is_calc_expr_char(ch: char) -> bool {
+    ch.is_ascii_digit() || matches!(ch, '+' | '-' | '*' | '/' | '(' | ')' | '.')
+}
+
+/// 判斷是否為「正在輸入的算式」（且不與有效大千注音音節衝突）
+fn is_calc_expression_token(tok: &str) -> bool {
+    let expr = tok.strip_prefix('=').unwrap_or(tok);
+    let expr = expr.strip_suffix('=').unwrap_or(expr);
+    if expr.len() < 2 || !expr.is_ascii() || !expr.chars().all(is_calc_expr_char) {
+        return false;
+    }
+    let bytes = expr.as_bytes();
+    let has_digit = bytes.iter().any(|b| b.is_ascii_digit());
+    let has_binary_op = bytes.iter().enumerate().any(|(i, &b)| {
+        i > 0
+            && matches!(b, b'+' | b'-' | b'*' | b'/')
+            && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b')')
+    });
+    if !has_digit || !has_binary_op {
+        return false;
+    }
+    // 避開單純有效的無聲調注音（例如 5/ ㄓㄥ、2. ㄉㄡ）
+    !is_toneless_complete_syllable_body(expr)
+}
+
+/// 判斷輸入下一個字元 ch 時，是否應該把它留在算式 token 裡（免撞注音聲調或標點）
+fn should_continue_calc(token: &str, ch: char) -> bool {
+    if token.is_empty() || !token.is_ascii() || token.ends_with('=') {
+        return false;
+    }
+    if token.starts_with('=') {
+        return is_calc_expr_char(ch) || ch == '=';
+    }
+    if !token.chars().all(is_calc_expr_char) {
+        return false;
+    }
+    let has_digit = token.bytes().any(|b| b.is_ascii_digit());
+    if !has_digit {
+        return false;
+    }
+    // 已經是算式（已有運算子且非注音）：後續數字（含 3/4/6/7）、運算子、括號與結尾 '=' 全留算式
+    if is_calc_expression_token(token) {
+        return is_calc_expr_char(ch) || ch == '=';
+    }
+    // 純數字階段：'+' 與 '*' 絕不可能是注音鍵，直接進入算式
+    if matches!(ch, '+' | '*') {
+        return true;
+    }
+    // '-'、'/'、'.' 只有在合起來不是合法注音時才進入算式（例如 10/、5-、100/ 可以；5/、2. 維持注音）
+    if matches!(ch, '-' | '/' | '.') {
+        let mut combined = String::with_capacity(token.len() + 1);
+        combined.push_str(token);
+        combined.push(ch);
+        return !is_toneless_complete_syllable_body(&combined);
+    }
+    false
+}
+
+/// 抽取可計算的算式（支援 128*4、128*4=、=128*4，並排除 YYYY-MM-DD 日期）
+fn extract_calc_expr(tok: &str) -> Option<&str> {
+    if let Some(expr) = tok.strip_prefix('=') {
+        return Some(expr);
+    }
+    let expr = tok.strip_suffix('=').unwrap_or(tok);
+    if !is_calc_expression_token(expr) {
+        return None;
+    }
+    let dash_count = expr.bytes().filter(|&b| b == b'-').count();
+    if dash_count == 2 && expr.len() >= 8 && expr.as_bytes().get(4) == Some(&b'-') {
+        return None;
+    }
+    Some(expr)
+}
+
 fn is_literal_tech_token(tok: &str) -> bool {
     if tok.len() < 2 {
         return false;
     }
-    if tok.starts_with('=') {
+    if tok.starts_with('=') || is_calc_expression_token(tok) {
         return true;
     }
     let low = tok.to_ascii_lowercase();
@@ -1266,6 +1573,8 @@ pub struct CedryuSession {
     selecting_token_cands: bool,
     token_cursor: usize,
     chewing_cursor: usize,
+    symbol_panel: Option<SymbolPanelState>,
+    phrase_preds: Vec<String>,
     english_streak: u8,
     last_committed_tail: Option<InputLang>,
     last_raw: String,
@@ -1278,6 +1587,7 @@ impl CedryuSession {
         let _ = EnglishDict::global();
         let _ = snippets_lock();
         let _ = user_words_lock();
+        let _ = user_phrases_lock();
         Self {
             clf: Classifier::new(),
             chewing: ChewingBridge::new(cfg.candidate_page_size),
@@ -1286,6 +1596,8 @@ impl CedryuSession {
             selecting_token_cands: false,
             token_cursor: 0,
             chewing_cursor: 0,
+            symbol_panel: None,
+            phrase_preds: Vec::new(),
             english_streak: 0,
             last_committed_tail: None,
             last_raw: String::new(),
@@ -1299,6 +1611,8 @@ impl CedryuSession {
         self.selecting_token_cands = false;
         self.token_cursor = 0;
         self.chewing_cursor = 0;
+        self.symbol_panel = None;
+        self.phrase_preds.clear();
         self.english_streak = 0;
         self.last_committed_tail = None;
         self.chewing.clear();
@@ -1338,7 +1652,7 @@ impl CedryuSession {
     }
 
     fn append_smart_helpers(&mut self) {
-        if let Some(expr) = self.token.strip_prefix('=') {
+        if let Some(expr) = extract_calc_expr(&self.token) {
             if let Some(ans) = eval_calc(expr) {
                 self.token_cands.push(TokenCandidate::SmartHelper {
                     value: ans.clone(),
@@ -1471,17 +1785,40 @@ impl CedryuSession {
         }
         self.chewing_cursor = 0;
 
+        if let Some(panel) = &self.symbol_panel {
+            let preedit = panel.header_preedit();
+            let cursor_pos = preedit.len() as i32;
+            let candidates = panel.display_labels();
+            let cand_cursor = panel.cursor.min(candidates.len().saturating_sub(1)) as i32;
+            return EngineOutput {
+                handled: true,
+                cursor_pos,
+                candidate_cursor: cand_cursor,
+                commit_text,
+                preedit_text: preedit,
+                candidates,
+            };
+        }
+
         if self.token.is_empty() {
             self.token_cands.clear();
             self.selecting_token_cands = false;
             self.token_cursor = 0;
+            self.phrase_preds.clear();
+            let mut pred_labels = Vec::new();
+            if cfg.enable_autocomplete && !buf.is_empty() {
+                self.phrase_preds = predict_chinese_phrases(&buf, 3);
+                for pred in &self.phrase_preds {
+                    pred_labels.push(format!("{pred}\t預測"));
+                }
+            }
             return EngineOutput {
                 handled: true,
                 cursor_pos: cur_byte as i32,
                 candidate_cursor: 0,
                 commit_text,
                 preedit_text: buf,
-                candidates: Vec::new(),
+                candidates: pred_labels,
             };
         }
 
@@ -1553,12 +1890,35 @@ impl CedryuSession {
             commit.push_str(&self.chewing.commit_all());
             commit.push_str(trailing);
         }
+        learn_user_chinese_phrase(&commit);
+        self.phrase_preds.clear();
         self.update_tail_from_text(&commit);
         EngineOutput { handled: true, commit_text: commit, ..Default::default() }
     }
 
     fn select_candidate(&mut self, local_idx: usize) -> EngineOutput {
         let cfg = current_config();
+        if let Some(panel) = self.symbol_panel.take() {
+            if let Some((val, tag)) = panel.items.get(local_idx) {
+                if tag == "提示" {
+                    return EngineOutput { handled: true, ..Default::default() };
+                }
+                self.english_streak = 0;
+                self.update_tail_from_text(val);
+                return EngineOutput { handled: true, commit_text: val.clone(), ..Default::default() };
+            }
+            return EngineOutput { handled: true, ..Default::default() };
+        }
+        if self.token.is_empty() && !self.chewing.is_selecting() && !self.phrase_preds.is_empty() {
+            if let Some(pred) = self.phrase_preds.get(local_idx).cloned() {
+                self.phrase_preds.clear();
+                self.chewing.clear();
+                self.english_streak = 0;
+                learn_user_chinese_phrase(&pred);
+                self.update_tail_from_text(&pred);
+                return EngineOutput { handled: true, commit_text: pred, ..Default::default() };
+            }
+        }
         if self.chewing.is_selecting() {
             self.chewing.choose_in_page(local_idx);
             self.chewing_cursor = 0;
@@ -1653,6 +2013,60 @@ impl CedryuSession {
                 }
             }
             return EngineOutput::default();
+        }
+
+        // 重音鍵（`）分類符號面板／快捷文字本開啟中
+        if self.symbol_panel.is_some() {
+            match kind {
+                0 => {
+                    if let Some(ch) = char::from_u32(cp) {
+                        if ch == '`' {
+                            self.symbol_panel = None;
+                            return EngineOutput { handled: true, commit_text: "`".to_string(), ..Default::default() };
+                        }
+                        if ('1'..='9').contains(&ch) {
+                            let idx = (ch as u8 - b'1') as usize;
+                            let len = self.symbol_panel.as_ref().map_or(0, |p| p.items.len());
+                            if idx < len {
+                                return self.select_candidate(idx);
+                            }
+                        }
+                    }
+                    return self.render(String::new());
+                }
+                3 => { // Tab 切換類別
+                    if let Some(panel) = &self.symbol_panel {
+                        let next_cat = panel.cat_idx + 1;
+                        self.symbol_panel = Some(SymbolPanelState::open_category(next_cat));
+                    }
+                    return self.render(String::new());
+                }
+                4 => { // Space 直接切到快捷文字本
+                    self.symbol_panel = Some(SymbolPanelState::open_category(SYMBOL_CATEGORIES.len()));
+                    return self.render(String::new());
+                }
+                6 | 8 => {
+                    if let Some(panel) = &mut self.symbol_panel {
+                        panel.cursor = step_cursor(panel.cursor, panel.items.len(), false).0;
+                    }
+                    return self.render(String::new());
+                }
+                7 | 9 => {
+                    if let Some(panel) = &mut self.symbol_panel {
+                        panel.cursor = step_cursor(panel.cursor, panel.items.len(), true).0;
+                    }
+                    return self.render(String::new());
+                }
+                2 => {
+                    let cur = self.symbol_panel.as_ref().map_or(0, |p| p.cursor);
+                    return self.select_candidate(cur);
+                }
+                1 | 5 => {
+                    self.symbol_panel = None;
+                    return EngineOutput { handled: true, ..Default::default() };
+                }
+                _ => return self.render(String::new()),
+            }
         }
 
         // 中文選字窗開啟中：依直式／橫式自動對應「逐項移動」與「整頁翻頁」
@@ -1851,6 +2265,9 @@ impl CedryuSession {
                     };
                 }
                 if self.chewing.has_buffer() {
+                    if !self.phrase_preds.is_empty() {
+                        return self.select_candidate(0);
+                    }
                     unsafe { chewing_handle_Tab(self.chewing.ctx); }
                     return self.render(String::new());
                 }
@@ -1894,6 +2311,27 @@ impl CedryuSession {
                         self.last_lang = Some(InputLang::Zhuyin);
                         committed.push_str(&self.chewing.feed_syllable(&format!("{raw_zh} ")));
                         return self.render(committed);
+                    }
+                    let low = self.token.to_ascii_lowercase();
+                    if !is_literal_tech_token(&self.token)
+                        && !self.token.bytes().any(|b| b.is_ascii_uppercase())
+                        && EnglishDict::global().word_rank(&low).is_none()
+                        && !is_user_word(&low)
+                        && !EnglishDict::global().has_prefix(&low)
+                    {
+                        if let Some(reordered) = reorder_bopomofo(&self.token) {
+                            self.token.clear();
+                            self.token_cands.clear();
+                            self.english_streak = 0;
+                            self.last_raw = reordered.clone();
+                            self.last_lang = Some(InputLang::Zhuyin);
+                            let mut c = String::new();
+                            if cfg.auto_space_zh_en && self.last_committed_tail == Some(InputLang::English) && !self.chewing.has_buffer() {
+                                c.push(' ');
+                            }
+                            c.push_str(&self.chewing.feed_syllable(&format!("{reordered} ")));
+                            return self.render(c);
+                        }
                     }
                     return self.flush_all(" ");
                 }
@@ -1947,6 +2385,12 @@ impl CedryuSession {
                 let Some(ch) = char::from_u32(cp) else { return EngineOutput::default(); };
                 if !ch.is_ascii_graphic() { return EngineOutput::default(); }
 
+                // 空狀態按重音鍵（`）開啟直式分類符號表（再按 Space 切快捷文字本，連按兩次輸出 `）
+                if ch == '`' && self.token.is_empty() && !self.chewing.has_buffer() {
+                    self.symbol_panel = Some(SymbolPanelState::open_category(0));
+                    return self.render(String::new());
+                }
+
                 // 中文語境下直接輸出自然全形標點（? ! : [ ] { } ( )），免按 Ctrl
                 if cfg.smart_punctuation
                     && self.token.is_empty()
@@ -1960,6 +2404,15 @@ impl CedryuSession {
                         self.last_committed_tail = Some(InputLang::Zhuyin);
                         return EngineOutput { handled: true, commit_text: commit, ..Default::default() };
                     }
+                }
+
+                // 自然計算機攔截：偵測到正在打算式時，把數字／運算子／結尾 '=' 留在算式裡即時預覽
+                if cfg.smart_helpers && should_continue_calc(&self.token, ch) {
+                    let finalize_with_eq = ch == '=' && eval_calc(&self.token).is_some();
+                    self.token.push(ch);
+                    self.selecting_token_cands = finalize_with_eq;
+                    self.token_cursor = 0;
+                    return self.render(String::new());
                 }
 
                 if matches!(ch, '3' | '4' | '6' | '7') && !self.token.is_empty() {
@@ -1998,6 +2451,30 @@ impl CedryuSession {
                         self.last_lang = Some(InputLang::Zhuyin);
                         committed.push_str(&self.chewing.feed_syllable(&syl));
                         return self.render(committed);
+                    }
+                    let low = self.token.to_ascii_lowercase();
+                    if !is_literal_tech_token(&self.token)
+                        && !self.token.bytes().any(|b| b.is_ascii_uppercase())
+                        && EnglishDict::global().word_rank(&low).is_none()
+                        && !is_user_word(&low)
+                    {
+                        if let Some(repaired) = repair_zhuyin_keys(&self.token) {
+                            let mut syl = repaired;
+                            syl.push(ch);
+                            self.token.clear();
+                            self.token_cands.clear();
+                            self.selecting_token_cands = false;
+                            self.token_cursor = 0;
+                            self.english_streak = 0;
+                            self.last_raw = syl.clone();
+                            self.last_lang = Some(InputLang::Zhuyin);
+                            let mut c = String::new();
+                            if cfg.auto_space_zh_en && self.last_committed_tail == Some(InputLang::English) && !self.chewing.has_buffer() {
+                                c.push(' ');
+                            }
+                            c.push_str(&self.chewing.feed_syllable(&syl));
+                            return self.render(c);
+                        }
                     }
                 }
 
@@ -2067,6 +2544,9 @@ pub extern "C" fn cedryu_reload_user_data() {
     }
     if let Ok(mut guard) = user_words_lock().write() {
         *guard = load_user_words_from_disk();
+    }
+    if let Ok(mut guard) = user_phrases_lock().write() {
+        *guard = load_user_phrases_from_disk();
     }
 }
 
@@ -2143,6 +2623,20 @@ mod tests {
         assert_eq!(eval_calc("10/4").as_deref(), Some("2.5"));
         assert_eq!(eval_calc("1/0"), None);
         assert_eq!(eval_calc("123"), None);
+        assert_eq!(extract_calc_expr("128*4"), Some("128*4"));
+        assert_eq!(extract_calc_expr("128*4="), Some("128*4"));
+        assert_eq!(extract_calc_expr("=128*4"), Some("128*4"));
+        assert_eq!(extract_calc_expr("2026-12-25"), None);
+        assert!(should_continue_calc("128", '*'));
+        assert!(should_continue_calc("128*", '4'));
+        assert!(should_continue_calc("128*4", '='));
+        assert!(should_continue_calc("58", '+'));
+        assert!(should_continue_calc("58+", '3'));
+        assert!(should_continue_calc("10", '/'));
+        assert!(!should_continue_calc("5", '/'));   // ㄓㄥ 維持注音
+        assert!(!should_continue_calc("2", '.'));   // ㄉㄡ 維持注音
+        assert!(!should_continue_calc("58", '3'));  // ㄓㄚˇ(眨) 維持注音
+        assert!(!should_continue_calc("10", '3'));  // ㄅㄢˇ(板) 維持注音
     }
 
     #[test]
@@ -2171,5 +2665,19 @@ mod tests {
         assert!(is_literal_tech_token("=128*4"));
         assert!(is_literal_tech_token("gpt-4"));
         assert!(!is_literal_tech_token("-4"));
+    }
+
+    #[test]
+    fn test_out_of_order_and_redundant_zhuyin_repair() {
+        assert_eq!(reorder_bopomofo("us").as_deref(), Some("su"));   // ㄧㄋ -> ㄋㄧ
+        assert_eq!(reorder_bopomofo("lc").as_deref(), Some("cl"));   // ㄠㄏ -> ㄏㄠ
+        assert_eq!(reorder_bopomofo("j85").as_deref(), Some("5j8")); // ㄨㄚㄓ -> ㄓㄨㄚ
+        assert_eq!(repair_zhuyin_keys("dcl").as_deref(), Some("cl")); // ㄎㄏㄠ -> ㄏㄠ
+        assert_eq!(repair_zhuyin_keys("sux").as_deref(), Some("su")); // ㄋㄧㄌ -> ㄋㄧ
+        assert_eq!(repair_zhuyin_keys("clx").as_deref(), Some("cl")); // ㄏㄠㄌ -> ㄏㄠ
+
+        let panel = SymbolPanelState::open_category(0);
+        assert!(!panel.items.is_empty());
+        assert!(panel.header_preedit().contains("標點"));
     }
 }
