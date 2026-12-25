@@ -9,20 +9,22 @@
 </p>
 
 ## Features
-- **Zero-Shift Auto Switching**: Automatically detects English words while typing Zhuyin on a standard US QWERTY keyboard (`KB_DEFAULT`).
-- **Sentence Composition & Candidates**: Powered by `libchewing` (compatible with 0.4–0.13+) for full sentence input, cursor editing (`←` / `→`), and candidate selection (`↓` + `1–9`).
-- **Feedback Learning**: Press `Tab` to flip language prediction and save personal preferences to `~/.config/cedryu-type/user_prefs.tsv`.
+- **Zero-Shift Auto Switching (10,000+ English Words)**: Embedded frequency-ranked English dictionary with phonotactic Zhuyin filtering on standard US QWERTY (`KB_DEFAULT`).
+- **Sentence Composition & Candidates**: Full sentence input, cursor editing (`←` / `→`), and candidate paging (`↓` + `1–9`) powered by `libchewing`.
+- **Autocomplete & Custom Snippets**: Type an English prefix (e.g. `pyth`) or snippet trigger (e.g. `sig`) and press `Tab` to complete/expand, or `↓` + `1–9` to choose. Customize `~/.config/cedryu-type/snippets.tsv`.
+- **Feedback Learning**: Press `Tab` on ambiguous words to flip language and save personal preferences in `~/.config/cedryu-type/user_prefs.tsv`.
+- **Native Fcitx 5 Config GUI**: Configure all options directly inside `fcitx5-configtool`.
 - **Quick Full-Width Punctuation**: `Ctrl + , . ; : ? ! ' [ ] { } ( )`
 
 ## Prerequisites
 
-Install **Rust** via [rustup](https://rustup.rs/) (or your distro package) and the system dependencies for your Linux distribution:
+Install **Rust** via [rustup](https://rustup.rs/) (or your distro package) and system dependencies:
 
 ### Debian / Ubuntu / Linux Mint
 ~~~bash
 sudo apt update
 sudo apt install -y build-essential pkg-config fcitx5 fcitx5-configtool \
-    libfcitx5core-dev libfcitx5utils-dev libchewing3-dev
+    libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev libchewing3-dev
 ~~~
 
 ### Arch Linux / Manjaro / EndeavourOS
@@ -48,7 +50,7 @@ sudo zypper install -y gcc-c++ pkg-config fcitx5 fcitx5-configtool \
 ./build_and_install.sh
 ~~~
 
-Then open `fcitx5-configtool`, add **Cedryu Type** to your active input methods, and switch with `Ctrl + Space`.
+Open `fcitx5-configtool`, add **Cedryu Type**, and click the gear icon to customize settings.
 
 ### Uninstall
 ~~~bash
@@ -57,3 +59,4 @@ Then open `fcitx5-configtool`, add **Cedryu Type** to your active input methods,
 
 ## License
 Licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`).
+The embedded English word frequency list is derived from `google-10000-english` (MIT License).

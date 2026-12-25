@@ -28,6 +28,14 @@ enum {
     CEDRYU_KEY_PAGE_DOWN = 11,
 };
 
+typedef struct CedryuRuntimeConfig {
+    bool auto_switch_english;
+    bool enable_autocomplete;
+    bool enable_quick_punctuation;
+    uint32_t candidate_page_size;
+    uint32_t feedback_threshold;
+} CedryuRuntimeConfig;
+
 typedef struct CedryuSession CedryuSession;
 
 typedef struct CedryuOutput {
@@ -39,6 +47,8 @@ typedef struct CedryuOutput {
     size_t candidate_count;
 } CedryuOutput;
 
+void cedryu_set_config(CedryuRuntimeConfig cfg);
+void cedryu_reload_user_data(void);
 CedryuSession *cedryu_session_new(void);
 void cedryu_session_free(CedryuSession *session);
 void cedryu_session_reset(CedryuSession *session);

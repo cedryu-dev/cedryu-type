@@ -6,6 +6,7 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::{OnceLock, RwLock};
 
 #[link(name = "chewing")]
 extern "C" {
@@ -44,13 +45,155 @@ extern "C" {
     fn chewing_cand_choose_by_index(ctx: *mut c_void, index: c_int) -> c_int;
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CedryuRuntimeConfig {
+    pub auto_switch_english: bool,
+    pub enable_autocomplete: bool,
+    pub enable_quick_punctuation: bool,
+    pub candidate_page_size: u32,
+    pub feedback_threshold: u32,
+}
+
+impl Default for CedryuRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            auto_switch_english: true,
+            enable_autocomplete: true,
+            enable_quick_punctuation: true,
+            candidate_page_size: 9,
+            feedback_threshold: 2,
+        }
+    }
+}
+
+static GLOBAL_CONFIG: OnceLock<RwLock<CedryuRuntimeConfig>> = OnceLock::new();
+static GLOBAL_SNIPPETS: OnceLock<RwLock<Vec<(String, String)>>> = OnceLock::new();
+static ENGLISH_DICT: OnceLock<EnglishDict> = OnceLock::new();
+
+fn config_lock() -> &'static RwLock<CedryuRuntimeConfig> {
+    GLOBAL_CONFIG.get_or_init(|| RwLock::new(CedryuRuntimeConfig::default()))
+}
+
+fn current_config() -> CedryuRuntimeConfig {
+    config_lock().read().map(|g| *g).unwrap_or_default()
+}
+
+fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|p| p.join("cedryu-type"))
+}
+
+fn load_snippets_from_disk() -> Vec<(String, String)> {
+    let Some(dir) = config_dir() else { return Vec::new(); };
+    let path = dir.join("snippets.tsv");
+    if !path.exists() {
+        let _ = fs::create_dir_all(&dir);
+        let sample = "# Cedryu Type 自訂快捷詞庫（格式：觸發詞<Tab>展開內容）\n\
+                      # 儲存後在 fcitx5-configtool 按套用或重啟 fcitx5 即生效\n\
+                      sig\tBest regards, Cedryu\n\
+                      shrug\t¯\\_(ツ)_/¯\n\
+                      arr\t→\n";
+        let _ = fs::write(&path, sample);
+    }
+    let Ok(content) = fs::read_to_string(&path) else { return Vec::new(); };
+    let mut list = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
+        if let Some((trigger, value)) = trimmed.split_once('\t') {
+            let trig = trigger.trim().to_ascii_lowercase();
+            let val = value.replace("\\n", "\n");
+            if !trig.is_empty() && !val.is_empty() {
+                list.push((trig, val));
+            }
+        }
+    }
+    list
+}
+
+fn snippets_lock() -> &'static RwLock<Vec<(String, String)>> {
+    GLOBAL_SNIPPETS.get_or_init(|| RwLock::new(load_snippets_from_disk()))
+}
+
+fn find_snippets(prefix: &str, limit: usize) -> Vec<(String, String)> {
+    let low = prefix.to_ascii_lowercase();
+    let Ok(guard) = snippets_lock().read() else { return Vec::new(); };
+    let mut exact = Vec::new();
+    let mut prefixed = Vec::new();
+    for (k, v) in guard.iter() {
+        if k == &low {
+            exact.push((k.clone(), v.clone()));
+        } else if low.len() >= 2 && k.starts_with(&low) {
+            prefixed.push((k.clone(), v.clone()));
+        }
+    }
+    exact.extend(prefixed);
+    exact.truncate(limit);
+    exact
+}
+
+const RAW_EN_WORDS: &str = include_str!("../data/en_words.txt");
+
+struct EnglishDict {
+    rank: HashMap<&'static str, u32>,
+    sorted: Vec<(&'static str, u32)>,
+}
+
+impl EnglishDict {
+    fn global() -> &'static Self {
+        ENGLISH_DICT.get_or_init(|| {
+            let mut rank = HashMap::with_capacity(12_000);
+            let mut sorted = Vec::with_capacity(12_000);
+            for (idx, line) in RAW_EN_WORDS.lines().enumerate() {
+                let w = line.trim();
+                if w.is_empty() { continue; }
+                let r = idx as u32;
+                if rank.insert(w, r).is_none() {
+                    sorted.push((w, r));
+                }
+            }
+            sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            Self { rank, sorted }
+        })
+    }
+
+    fn word_rank(&self, word: &str) -> Option<u32> {
+        self.rank.get(word).copied()
+    }
+
+    fn complete(&self, prefix: &str, limit: usize) -> Vec<String> {
+        if prefix.len() < 2 || limit == 0 { return Vec::new(); }
+        let low = prefix.to_ascii_lowercase();
+        let start = self.sorted.partition_point(|(w, _)| *w < low.as_str());
+        let mut hits: Vec<(&str, u32)> = Vec::new();
+        for &(w, r) in &self.sorted[start..] {
+            if !w.starts_with(&low) { break; }
+            if w != low {
+                hits.push((w, r));
+            }
+            if hits.len() >= 128 { break; }
+        }
+        hits.sort_unstable_by_key(|&(_, r)| r);
+        hits.into_iter().take(limit).map(|(w, _)| w.to_string()).collect()
+    }
+}
+
+/// 保護極常用的一聲二碼注音音節，避免被冷門英文縮寫搶判
+const ZHUYIN_PROTECTED_2LETTER: &[&str] = &[
+    "ji", "su", "wu", "fu", "ru", "xu", "vu", "jo", "au", "qu",
+    "al", "el", "cl", "dl", "sl", "xl", "ao", "ap", "ep", "sp",
+    "ej", "dj", "cj", "dk", "ek", "ck", "sk", "xk",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputLang {
     Zhuyin,
     English,
 }
 
-/// 標準 US QWERTY 鍵盤對應大千式注音
 fn map_dachen(ch: char) -> Option<char> {
     Some(match ch.to_ascii_lowercase() {
         '1' => 'ㄅ', 'q' => 'ㄆ', 'a' => 'ㄇ', 'z' => 'ㄈ',
@@ -156,14 +299,6 @@ fn is_complete_syllable_body(keys: &str) -> bool {
     matches!(p.init, Some('ㄓ' | 'ㄔ' | 'ㄕ' | 'ㄖ' | 'ㄗ' | 'ㄘ' | 'ㄙ'))
 }
 
-const COMMON_EN_WORDS: &[&str] = &[
-    "ai", "api", "app", "up", "go", "so", "ok", "hi", "id", "ui", "ux", "os",
-    "git", "ssh", "npm", "pip", "cpu", "gpu", "ram", "url", "cli", "sdk", "ide",
-    "bug", "fix", "pr", "db", "sql", "dev", "log", "rust", "linux", "fcitx",
-    "json", "yaml", "http", "https", "code", "mint", "me", "in", "on", "to",
-    "no", "do", "at", "be", "is", "it", "an", "as", "by", "or", "if", "of",
-];
-
 struct Classifier {
     prefs_path: Option<PathBuf>,
     bias: HashMap<String, (u32, u32)>,
@@ -171,11 +306,7 @@ struct Classifier {
 
 impl Classifier {
     fn new() -> Self {
-        let prefs_path = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .map(|p| p.join("cedryu-type").join("user_prefs.tsv"));
-
+        let prefs_path = config_dir().map(|p| p.join("user_prefs.tsv"));
         let mut bias = HashMap::new();
         if let Some(content) = prefs_path.as_ref().and_then(|p| fs::read_to_string(p).ok()) {
             for line in content.lines() {
@@ -211,20 +342,34 @@ impl Classifier {
         }
     }
 
-    fn classify(&self, raw: &str, is_commit: bool) -> InputLang {
+    fn classify(&self, raw: &str, is_commit: bool, cfg: CedryuRuntimeConfig) -> InputLang {
         if raw.is_empty() { return InputLang::Zhuyin; }
-        if raw.chars().any(|c| c.is_ascii_uppercase() || "_@=+*&^%$#!~\\|\":?<>".contains(c)) {
+        if raw.chars().any(|c| c.is_ascii_uppercase()) {
+            return InputLang::English;
+        }
+        if !cfg.auto_switch_english {
+            return InputLang::Zhuyin;
+        }
+        if raw.chars().any(|c| "_@=+*&^%$#!~\\|\":?<>".contains(c)) {
             return InputLang::English;
         }
         let low = raw.to_ascii_lowercase();
-        if parse_bopomofo(&low).is_none() { return InputLang::English; }
+        if parse_bopomofo(&low).is_none() {
+            return InputLang::English;
+        }
+        let threshold = cfg.feedback_threshold.max(1);
         if let Some(&(zh, en)) = self.bias.get(&low) {
-            if en >= zh.saturating_add(2) { return InputLang::English; }
-            if zh >= en.saturating_add(2) { return InputLang::Zhuyin; }
+            if en >= zh.saturating_add(threshold) { return InputLang::English; }
+            if zh >= en.saturating_add(threshold) { return InputLang::Zhuyin; }
         }
         if is_commit {
             if !is_complete_syllable_body(&low) { return InputLang::English; }
-            if COMMON_EN_WORDS.contains(&low.as_str()) { return InputLang::English; }
+            if low.len() == 2 && ZHUYIN_PROTECTED_2LETTER.contains(&low.as_str()) {
+                return InputLang::Zhuyin;
+            }
+            if EnglishDict::global().word_rank(&low).is_some() {
+                return InputLang::English;
+            }
         }
         InputLang::Zhuyin
     }
@@ -232,11 +377,13 @@ impl Classifier {
 
 struct ChewingBridge {
     ctx: *mut c_void,
+    page_size: u32,
 }
 
 impl ChewingBridge {
-    fn new() -> Self {
+    fn new(page_size: u32) -> Self {
         let ctx = unsafe { chewing_new() };
+        let clamped = page_size.clamp(5, 9);
         if !ctx.is_null() {
             let sel_keys: [c_int; 9] = [
                 b'1' as c_int, b'2' as c_int, b'3' as c_int,
@@ -244,15 +391,23 @@ impl ChewingBridge {
                 b'7' as c_int, b'8' as c_int, b'9' as c_int,
             ];
             unsafe {
-                chewing_set_KBType(ctx, 0); // KB_DEFAULT：標準 US 鍵盤大千式
+                chewing_set_KBType(ctx, 0);
                 chewing_set_maxChiSymbolLen(ctx, 30);
-                chewing_set_candPerPage(ctx, 9);
+                chewing_set_candPerPage(ctx, clamped as c_int);
                 chewing_set_selKey(ctx, sel_keys.as_ptr(), 9);
                 chewing_set_phraseChoiceRearward(ctx, 1);
                 chewing_set_autoShiftCur(ctx, 1);
             }
         }
-        Self { ctx }
+        Self { ctx, page_size: clamped }
+    }
+
+    fn sync_page_size(&mut self, page_size: u32) {
+        let clamped = page_size.clamp(5, 9);
+        if clamped != self.page_size && !self.ctx.is_null() {
+            unsafe { chewing_set_candPerPage(self.ctx, clamped as c_int); }
+            self.page_size = clamped;
+        }
     }
 
     unsafe fn take(&self, ptr: *mut c_char) -> String {
@@ -339,7 +494,12 @@ impl ChewingBridge {
             let end = (start + per).min(total);
             let mut out = Vec::with_capacity((end - start).max(0) as usize);
             for idx in start..end {
-                let ptr = chewing_cand_string_by_index_static(self.ctx, idx); out.push(if ptr.is_null() { String::new() } else { CStr::from_ptr(ptr).to_string_lossy().into_owned() });
+                let ptr = chewing_cand_string_by_index_static(self.ctx, idx);
+                out.push(if ptr.is_null() {
+                    String::new()
+                } else {
+                    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                });
             }
             out
         }
@@ -361,6 +521,22 @@ impl Drop for ChewingBridge {
         if !self.ctx.is_null() {
             unsafe { chewing_delete(self.ctx) };
             self.ctx = ptr::null_mut();
+        }
+    }
+}
+
+#[derive(Clone)]
+enum TokenCandidate {
+    RawEnglish(String),
+    RawZhuyin(String),
+    Completion(String),
+    Snippet(String),
+}
+
+impl TokenCandidate {
+    fn label(&self) -> &str {
+        match self {
+            Self::RawEnglish(s) | Self::RawZhuyin(s) | Self::Completion(s) | Self::Snippet(s) => s,
         }
     }
 }
@@ -393,16 +569,23 @@ pub struct CedryuSession {
     clf: Classifier,
     chewing: ChewingBridge,
     token: String,
+    token_cands: Vec<TokenCandidate>,
+    selecting_token_cands: bool,
     last_raw: String,
     last_lang: Option<InputLang>,
 }
 
 impl CedryuSession {
     fn new() -> Self {
+        let cfg = current_config();
+        let _ = EnglishDict::global();
+        let _ = snippets_lock();
         Self {
             clf: Classifier::new(),
-            chewing: ChewingBridge::new(),
+            chewing: ChewingBridge::new(cfg.candidate_page_size),
             token: String::new(),
+            token_cands: Vec::new(),
+            selecting_token_cands: false,
             last_raw: String::new(),
             last_lang: None,
         }
@@ -410,10 +593,65 @@ impl CedryuSession {
 
     fn reset(&mut self) {
         self.token.clear();
+        self.token_cands.clear();
+        self.selecting_token_cands = false;
         self.chewing.clear();
     }
 
-    fn render(&self, commit_text: String) -> EngineOutput {
+    fn rebuild_token_candidates(&mut self, cfg: CedryuRuntimeConfig) -> (String, Vec<String>) {
+        self.token_cands.clear();
+        if self.token.is_empty() {
+            return (String::new(), Vec::new());
+        }
+        let max_cands = cfg.candidate_page_size.clamp(5, 9) as usize;
+        let lang = self.clf.classify(&self.token, false, cfg);
+        let bpmf = keys_to_bopomofo(&self.token);
+
+        let tok_view = match lang {
+            InputLang::English => {
+                self.token_cands.push(TokenCandidate::RawEnglish(self.token.clone()));
+                if cfg.enable_autocomplete {
+                    for (_, val) in find_snippets(&self.token, 2) {
+                        self.token_cands.push(TokenCandidate::Snippet(val));
+                    }
+                    let remain = max_cands.saturating_sub(self.token_cands.len() + usize::from(bpmf.is_some()));
+                    for comp in EnglishDict::global().complete(&self.token, remain) {
+                        self.token_cands.push(TokenCandidate::Completion(comp));
+                    }
+                }
+                if let Some(zh) = bpmf {
+                    if self.token_cands.len() < max_cands {
+                        self.token_cands.push(TokenCandidate::RawZhuyin(zh));
+                    }
+                }
+                self.token.clone()
+            }
+            InputLang::Zhuyin => {
+                let zh = bpmf.unwrap_or_else(|| self.token.clone());
+                self.token_cands.push(TokenCandidate::RawZhuyin(zh.clone()));
+                if cfg.enable_autocomplete {
+                    for (_, val) in find_snippets(&self.token, 2) {
+                        self.token_cands.push(TokenCandidate::Snippet(val));
+                    }
+                }
+                self.token_cands.push(TokenCandidate::RawEnglish(self.token.clone()));
+                if cfg.enable_autocomplete && self.token.len() >= 2 && self.token.chars().all(|c| c.is_ascii_alphabetic()) {
+                    let remain = max_cands.saturating_sub(self.token_cands.len());
+                    for comp in EnglishDict::global().complete(&self.token, remain.min(3)) {
+                        self.token_cands.push(TokenCandidate::Completion(comp));
+                    }
+                }
+                zh
+            }
+        };
+
+        self.token_cands.truncate(max_cands);
+        let labels = self.token_cands.iter().map(|c| c.label().to_string()).collect();
+        (tok_view, labels)
+    }
+
+    fn render(&mut self, commit_text: String) -> EngineOutput {
+        let cfg = current_config();
         let buf = self.chewing.buffer_text();
         let cur_byte = char_to_byte(&buf, self.chewing.cursor_char_pos());
 
@@ -428,6 +666,8 @@ impl CedryuSession {
         }
 
         if self.token.is_empty() {
+            self.token_cands.clear();
+            self.selecting_token_cands = false;
             return EngineOutput {
                 handled: true,
                 cursor_pos: cur_byte as i32,
@@ -437,19 +677,7 @@ impl CedryuSession {
             };
         }
 
-        let lang = self.clf.classify(&self.token, false);
-        let (tok_view, candidates) = match lang {
-            InputLang::English => {
-                let mut c = vec![self.token.clone()];
-                if let Some(zh) = keys_to_bopomofo(&self.token) { c.push(zh); }
-                (self.token.clone(), c)
-            }
-            InputLang::Zhuyin => {
-                let zh = keys_to_bopomofo(&self.token).unwrap_or_else(|| self.token.clone());
-                (zh.clone(), vec![zh, self.token.clone()])
-            }
-        };
-
+        let (tok_view, candidates) = self.rebuild_token_candidates(cfg);
         let mut preedit = String::with_capacity(buf.len() + tok_view.len());
         preedit.push_str(&buf[..cur_byte]);
         preedit.push_str(&tok_view);
@@ -465,10 +693,13 @@ impl CedryuSession {
     }
 
     fn flush_all(&mut self, trailing: &str) -> EngineOutput {
+        let cfg = current_config();
+        self.selecting_token_cands = false;
+        self.token_cands.clear();
         let mut commit = String::new();
         if !self.token.is_empty() {
             let raw = std::mem::take(&mut self.token);
-            let lang = self.clf.classify(&raw, true);
+            let lang = self.clf.classify(&raw, true, cfg);
             self.last_raw = raw.clone();
             self.last_lang = Some(lang);
             match lang {
@@ -497,26 +728,37 @@ impl CedryuSession {
             let commit = self.chewing.drain_commit();
             return self.render(commit);
         }
-        if !self.token.is_empty() {
-            let cur = self.clf.classify(&self.token, true);
-            let chosen = if local_idx == 0 {
-                cur
-            } else {
-                let flipped = if cur == InputLang::English { InputLang::Zhuyin } else { InputLang::English };
-                self.clf.record(&self.token, flipped);
-                flipped
-            };
+        if let Some(cand) = self.token_cands.get(local_idx).cloned() {
             let raw = std::mem::take(&mut self.token);
-            self.last_raw = raw.clone();
-            self.last_lang = Some(chosen);
-            return match chosen {
-                InputLang::Zhuyin => {
+            self.token_cands.clear();
+            self.selecting_token_cands = false;
+            return match cand {
+                TokenCandidate::RawZhuyin(_) => {
+                    if local_idx > 0 { self.clf.record(&raw, InputLang::Zhuyin); }
+                    self.last_raw = raw.clone();
+                    self.last_lang = Some(InputLang::Zhuyin);
                     let c = self.chewing.feed_syllable(&format!("{raw} "));
                     self.render(c)
                 }
-                InputLang::English => {
+                TokenCandidate::RawEnglish(w) => {
+                    if local_idx > 0 { self.clf.record(&raw, InputLang::English); }
+                    self.last_raw = raw;
+                    self.last_lang = Some(InputLang::English);
                     let mut c = self.chewing.commit_all();
-                    c.push_str(&raw);
+                    c.push_str(&w);
+                    EngineOutput { handled: true, commit_text: c, ..Default::default() }
+                }
+                TokenCandidate::Completion(w) => {
+                    self.last_raw = w.clone();
+                    self.last_lang = Some(InputLang::English);
+                    let mut c = self.chewing.commit_all();
+                    c.push_str(&w);
+                    c.push(' ');
+                    EngineOutput { handled: true, commit_text: c, ..Default::default() }
+                }
+                TokenCandidate::Snippet(text) => {
+                    let mut c = self.chewing.commit_all();
+                    c.push_str(&text);
                     EngineOutput { handled: true, commit_text: c, ..Default::default() }
                 }
             };
@@ -525,8 +767,11 @@ impl CedryuSession {
     }
 
     fn process(&mut self, kind: u32, cp: u32, ctrl: bool) -> EngineOutput {
+        let cfg = current_config();
+        self.chewing.sync_page_size(cfg.candidate_page_size);
+
         if ctrl {
-            if kind == 0 {
+            if cfg.enable_quick_punctuation && kind == 0 {
                 if let Some(p) = char::from_u32(cp).and_then(quick_punctuation) {
                     let mut out = if self.token.is_empty() && !self.chewing.has_buffer() {
                         EngineOutput { handled: true, ..Default::default() }
@@ -540,6 +785,7 @@ impl CedryuSession {
             return EngineOutput::default();
         }
 
+        // libchewing 候選窗開啟中
         if self.chewing.is_selecting() {
             match kind {
                 0 => {
@@ -560,8 +806,34 @@ impl CedryuSession {
             return self.render(String::new());
         }
 
+        // 英文補全／快捷詞選單開啟中（按 ↓ 進入後可用 1~9 選取）
+        if self.selecting_token_cands && !self.token_cands.is_empty() {
+            match kind {
+                0 => {
+                    if let Some(ch @ '1'..='9') = char::from_u32(cp) {
+                        let idx = (ch as u8 - b'1') as usize;
+                        if idx < self.token_cands.len() {
+                            return self.select_candidate(idx);
+                        }
+                    }
+                    self.selecting_token_cands = false;
+                }
+                5 => {
+                    self.selecting_token_cands = false;
+                    return self.render(String::new());
+                }
+                2 => {
+                    let target = if self.token_cands.len() > 1 { 1 } else { 0 };
+                    return self.select_candidate(target);
+                }
+                _ => {
+                    self.selecting_token_cands = false;
+                }
+            }
+        }
+
         match kind {
-            1 => {
+            1 => { // BackSpace
                 if !self.token.is_empty() {
                     self.token.pop();
                     return self.render(String::new());
@@ -572,18 +844,36 @@ impl CedryuSession {
                 }
                 EngineOutput::default()
             }
-            2 => {
+            2 => { // Enter
                 if self.token.is_empty() && !self.chewing.has_buffer() {
                     EngineOutput::default()
                 } else {
                     self.flush_all("")
                 }
             }
-            3 => {
+            3 => { // Tab：精準展開快捷詞 → 英文補全 → 翻轉中英並學習
                 if !self.token.is_empty() {
-                    let cur = self.clf.classify(&self.token, true);
+                    if cfg.enable_autocomplete {
+                        // 1) 精準命中自訂快捷詞直接展開
+                        if let Some((_, val)) = find_snippets(&self.token, 1).into_iter().find(|(k, _)| k == &self.token.to_ascii_lowercase()) {
+                            self.token.clear();
+                            self.token_cands.clear();
+                            let mut c = self.chewing.commit_all();
+                            c.push_str(&val);
+                            return EngineOutput { handled: true, commit_text: c, ..Default::default() };
+                        }
+                        // 2) 非合法注音（純英文）且有自動補全候選：一鍵補全最常用詞
+                        if parse_bopomofo(&self.token).is_none() {
+                            if let Some(idx) = self.token_cands.iter().position(|c| matches!(c, TokenCandidate::Snippet(_) | TokenCandidate::Completion(_))) {
+                                return self.select_candidate(idx);
+                            }
+                        }
+                    }
+                    // 3) 歧義字強制翻轉語言並寫入偏好
+                    let cur = self.clf.classify(&self.token, true, cfg);
                     let flipped = if cur == InputLang::English { InputLang::Zhuyin } else { InputLang::English };
                     let raw = std::mem::take(&mut self.token);
+                    self.token_cands.clear();
                     self.clf.record(&raw, flipped);
                     self.last_raw = raw.clone();
                     self.last_lang = Some(flipped);
@@ -609,9 +899,9 @@ impl CedryuSession {
                 }
                 EngineOutput::default()
             }
-            4 => {
+            4 => { // Space
                 if !self.token.is_empty() {
-                    let lang = self.clf.classify(&self.token, true);
+                    let lang = self.clf.classify(&self.token, true, cfg);
                     if lang == InputLang::Zhuyin && is_complete_syllable_body(&self.token) {
                         let raw = std::mem::take(&mut self.token);
                         self.last_raw = raw.clone();
@@ -626,9 +916,11 @@ impl CedryuSession {
                 }
                 EngineOutput::default()
             }
-            5 => {
+            5 => { // Escape
                 if !self.token.is_empty() {
                     self.token.clear();
+                    self.token_cands.clear();
+                    self.selecting_token_cands = false;
                     return self.render(String::new());
                 }
                 if self.chewing.has_buffer() {
@@ -637,21 +929,25 @@ impl CedryuSession {
                 }
                 EngineOutput::default()
             }
-            6 => {
+            6 => { // Left
                 if self.token.is_empty() && self.chewing.has_buffer() {
                     unsafe { chewing_handle_Left(self.chewing.ctx); }
                     return self.render(String::new());
                 }
                 EngineOutput::default()
             }
-            7 => {
+            7 => { // Right
                 if self.token.is_empty() && self.chewing.has_buffer() {
                     unsafe { chewing_handle_Right(self.chewing.ctx); }
                     return self.render(String::new());
                 }
                 EngineOutput::default()
             }
-            9 => {
+            9 => { // Down：開啟中文候選窗，或進入英文補全／快捷詞數字選單
+                if !self.token.is_empty() && self.token_cands.len() > 1 {
+                    self.selecting_token_cands = true;
+                    return self.render(String::new());
+                }
                 if self.token.is_empty() && self.chewing.has_buffer() {
                     unsafe { chewing_handle_Down(self.chewing.ctx); }
                     return self.render(String::new());
@@ -664,7 +960,7 @@ impl CedryuSession {
 
                 if matches!(ch, '3' | '4' | '6' | '7')
                     && !self.token.is_empty()
-                    && self.clf.classify(&self.token, false) == InputLang::Zhuyin
+                    && self.clf.classify(&self.token, false, cfg) == InputLang::Zhuyin
                     && is_complete_syllable_body(&self.token)
                 {
                     let mut syl = std::mem::take(&mut self.token);
@@ -726,6 +1022,20 @@ fn into_c_output(out: EngineOutput) -> *mut CedryuOutput {
 }
 
 #[no_mangle]
+pub extern "C" fn cedryu_set_config(cfg: CedryuRuntimeConfig) {
+    if let Ok(mut guard) = config_lock().write() {
+        *guard = cfg;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cedryu_reload_user_data() {
+    if let Ok(mut guard) = snippets_lock().write() {
+        *guard = load_snippets_from_disk();
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn cedryu_session_new() -> *mut CedryuSession {
     Box::into_raw(Box::new(CedryuSession::new()))
 }
@@ -778,23 +1088,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_us_dachen_and_english_switch() {
-        let clf = Classifier::in_memory();
-        assert_eq!(clf.classify("ji3", true), InputLang::Zhuyin);
-        assert_eq!(clf.classify("su3", true), InputLang::Zhuyin);
-        assert_eq!(clf.classify("hello", false), InputLang::English);
-        assert_eq!(clf.classify("linux", false), InputLang::English);
-        assert_eq!(clf.classify("Api", false), InputLang::English);
-        assert_eq!(clf.classify("ai", true), InputLang::English);
-        assert_eq!(clf.classify("a", true), InputLang::English);
+    fn test_english_10k_dict_and_autocomplete() {
+        let dict = EnglishDict::global();
+        assert!(dict.sorted.len() >= 9000);
+        assert!(dict.word_rank("python").is_some());
+        assert!(dict.word_rank("linux").is_some());
+        let comps = dict.complete("pyth", 5);
+        assert!(comps.iter().any(|w| w == "python"));
     }
 
     #[test]
-    fn test_feedback_learning() {
+    fn test_us_dachen_and_protected_zhuyin() {
+        let cfg = CedryuRuntimeConfig::default();
+        let clf = Classifier::in_memory();
+        assert_eq!(clf.classify("ji3", true, cfg), InputLang::Zhuyin);
+        assert_eq!(clf.classify("su", true, cfg), InputLang::Zhuyin);
+        assert_eq!(clf.classify("ji", true, cfg), InputLang::Zhuyin);
+        assert_eq!(clf.classify("hello", false, cfg), InputLang::English);
+        assert_eq!(clf.classify("github", false, cfg), InputLang::English);
+        assert_eq!(clf.classify("ai", true, cfg), InputLang::English);
+        assert_eq!(clf.classify("a", true, cfg), InputLang::English);
+    }
+
+    #[test]
+    fn test_feedback_and_config_toggle() {
+        let mut cfg = CedryuRuntimeConfig::default();
         let mut clf = Classifier::in_memory();
-        assert_eq!(clf.classify("up", true), InputLang::English);
+        assert_eq!(clf.classify("up", true, cfg), InputLang::English);
         clf.record("up", InputLang::Zhuyin);
         clf.record("up", InputLang::Zhuyin);
-        assert_eq!(clf.classify("up", true), InputLang::Zhuyin);
+        assert_eq!(clf.classify("up", true, cfg), InputLang::Zhuyin);
+
+        cfg.auto_switch_english = false;
+        assert_eq!(clf.classify("hello", true, cfg), InputLang::Zhuyin);
+        assert_eq!(clf.classify("Hello", true, cfg), InputLang::English);
     }
 }

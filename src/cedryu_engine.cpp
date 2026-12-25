@@ -4,6 +4,9 @@
  */
 #include "cedryu_core.h"
 
+#include <fcitx-config/configuration.h>
+#include <fcitx-config/iniparser.h>
+#include <fcitx-config/option.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
 #include <fcitx/addonfactory.h>
@@ -17,10 +20,27 @@
 #include <fcitx/text.h>
 #include <fcitx/userinterface.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 
+FCITX_CONFIGURATION(
+    CedryuConfig,
+    fcitx::Option<bool> autoSwitchEnglish{
+        this, "AutoSwitchEnglish", "Auto-switch English (Zero-Shift)", true};
+    fcitx::Option<bool> enableAutocomplete{
+        this, "EnableAutocomplete", "English Autocomplete & Custom Snippets (Tab)", true};
+    fcitx::Option<bool> enableQuickPunctuation{
+        this, "EnableQuickPunctuation", "Ctrl + Symbol Quick Full-Width Punctuation", true};
+    fcitx::Option<int, fcitx::IntConstrain> candidatePageSize{
+        this, "CandidatePageSize", "Candidates per Page", 9, fcitx::IntConstrain(5, 9)};
+    fcitx::Option<int, fcitx::IntConstrain> feedbackThreshold{
+        this, "FeedbackThreshold", "Tab Learning Threshold", 2, fcitx::IntConstrain(1, 5)};
+);
+
 namespace {
+
+constexpr char kConfigFile[] = "conf/cedryu_type.conf";
 
 struct SessionDel { void operator()(CedryuSession *s) const { cedryu_session_free(s); } };
 struct OutputDel { void operator()(CedryuOutput *o) const { cedryu_output_free(o); } };
@@ -34,26 +54,31 @@ private:
     std::unique_ptr<CedryuSession, SessionDel> session_;
 };
 
-void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factory, const CedryuOutput *out);
+void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factory,
+                 const CedryuOutput *out, int pageSize);
 
 class CedryuCandidateWord : public fcitx::CandidateWord {
 public:
-    CedryuCandidateWord(std::string text, size_t idx, fcitx::FactoryFor<CedryuState> *factory)
-        : fcitx::CandidateWord(fcitx::Text(std::move(text))), idx_(idx), factory_(factory) {}
+    CedryuCandidateWord(std::string text, size_t idx,
+                        fcitx::FactoryFor<CedryuState> *factory, int pageSize)
+        : fcitx::CandidateWord(fcitx::Text(std::move(text))),
+          idx_(idx), factory_(factory), pageSize_(pageSize) {}
 
     void select(fcitx::InputContext *ic) const override {
         auto *state = ic->propertyFor(factory_);
         std::unique_ptr<CedryuOutput, OutputDel> out(cedryu_select_candidate(state->session(), idx_));
         if (out && out->handled) {
-            applyOutput(ic, factory_, out.get());
+            applyOutput(ic, factory_, out.get(), pageSize_);
         }
     }
 private:
     size_t idx_;
     fcitx::FactoryFor<CedryuState> *factory_;
+    int pageSize_;
 };
 
-void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factory, const CedryuOutput *out) {
+void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factory,
+                 const CedryuOutput *out, int pageSize) {
     if (out->commit_text && out->commit_text[0] != '\0') {
         ic->commitString(out->commit_text);
     }
@@ -73,16 +98,18 @@ void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factor
         }
 
         if (out->candidate_count > 0 && out->candidates) {
+            int clamped = std::clamp(pageSize, 5, 9);
             auto list = std::make_unique<fcitx::CommonCandidateList>();
-            list->setPageSize(9);
+            list->setPageSize(clamped);
             fcitx::KeyList selKeys;
-            for (int k = FcitxKey_1; k <= FcitxKey_9; ++k) {
-                selKeys.emplace_back(static_cast<fcitx::KeySym>(k));
+            for (int i = 0; i < clamped; ++i) {
+                selKeys.emplace_back(static_cast<fcitx::KeySym>(FcitxKey_1 + i));
             }
             list->setSelectionKey(selKeys);
             for (size_t i = 0; i < out->candidate_count; ++i) {
                 if (out->candidates[i] && out->candidates[i][0] != '\0') {
-                    list->append(std::make_unique<CedryuCandidateWord>(out->candidates[i], i, factory));
+                    list->append(std::make_unique<CedryuCandidateWord>(
+                        out->candidates[i], i, factory, clamped));
                 }
             }
             list->setGlobalCursorIndex(0);
@@ -99,7 +126,35 @@ public:
     explicit CedryuEngine(fcitx::Instance *instance)
         : instance_(instance),
           factory_([](fcitx::InputContext &) { return new CedryuState(); }) {
+        reloadConfig();
         instance_->inputContextManager().registerProperty("cedryuState", &factory_);
+    }
+
+    const fcitx::Configuration *getConfig() const override { return &config_; }
+
+    void setConfig(const fcitx::RawConfig &config) override {
+        config_.load(config, true);
+        fcitx::safeSaveAsIni(config_, kConfigFile);
+        syncRustConfig();
+        cedryu_reload_user_data();
+    }
+
+    const fcitx::Configuration *getConfigForInputMethod(
+        const fcitx::InputMethodEntry &entry) const override {
+        FCITX_UNUSED(entry);
+        return &config_;
+    }
+
+    void setConfigForInputMethod(const fcitx::InputMethodEntry &entry,
+                                 const fcitx::RawConfig &config) override {
+        FCITX_UNUSED(entry);
+        setConfig(config);
+    }
+
+    void reloadConfig() override {
+        fcitx::readAsIni(config_, kConfigFile);
+        syncRustConfig();
+        cedryu_reload_user_data();
     }
 
     void keyEvent(const fcitx::InputMethodEntry &entry, fcitx::KeyEvent &keyEvent) override {
@@ -140,7 +195,7 @@ public:
         if (!out || !out->handled) return;
 
         keyEvent.filterAndAccept();
-        applyOutput(ic, &factory_, out.get());
+        applyOutput(ic, &factory_, out.get(), config_.candidatePageSize.value());
     }
 
     void reset(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override {
@@ -157,7 +212,18 @@ public:
     }
 
 private:
+    void syncRustConfig() const {
+        CedryuRuntimeConfig cfg{};
+        cfg.auto_switch_english = config_.autoSwitchEnglish.value();
+        cfg.enable_autocomplete = config_.enableAutocomplete.value();
+        cfg.enable_quick_punctuation = config_.enableQuickPunctuation.value();
+        cfg.candidate_page_size = static_cast<uint32_t>(config_.candidatePageSize.value());
+        cfg.feedback_threshold = static_cast<uint32_t>(config_.feedbackThreshold.value());
+        cedryu_set_config(cfg);
+    }
+
     fcitx::Instance *instance_;
+    CedryuConfig config_;
     fcitx::FactoryFor<CedryuState> factory_;
 };
 

@@ -18,8 +18,8 @@ need_cmd() {
 }
 
 need_cmd pkg-config
-if ! pkg-config --exists Fcitx5Core Fcitx5Utils chewing; then
-    echo "找不到 Fcitx5Core / Fcitx5Utils / chewing 開發套件，請參閱 README.md 安裝。" >&2
+if ! pkg-config --exists Fcitx5Core Fcitx5Config Fcitx5Utils chewing; then
+    echo "找不到 Fcitx5Core / Fcitx5Config / Fcitx5Utils / chewing 開發套件，請參閱 README.md 安裝。" >&2
     exit 1
 fi
 
@@ -51,7 +51,7 @@ cargo build --release
     src/cedryu_engine.cpp \
     target/release/libcedryu_core.a \
     -Isrc \
-    $(pkg-config --cflags --libs Fcitx5Core Fcitx5Utils chewing) \
+    $(pkg-config --cflags --libs Fcitx5Core Fcitx5Config Fcitx5Utils chewing) \
     -lpthread -ldl -lm \
     -o target/release/cedryu_type.so
 

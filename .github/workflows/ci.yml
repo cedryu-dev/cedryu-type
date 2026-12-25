@@ -1,0 +1,51 @@
+name: Cross-Distro Build & Test
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config \
+            libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev libchewing3-dev
+      - name: Run Rust tests
+        run: cargo test --verbose
+      - name: Build & stage install
+        run: DESTDIR="$PWD/stage" ./build_and_install.sh
+
+  fedora:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          dnf install -y gcc-c++ pkgconf-pkg-config fcitx5-devel libchewing-devel cargo rust
+      - name: Run Rust tests
+        run: cargo test --verbose
+      - name: Build & stage install
+        run: DESTDIR="$PWD/stage" ./build_and_install.sh
+
+  archlinux:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm base-devel pkgconf fcitx5 libchewing rust
+      - name: Run Rust tests
+        run: cargo test --verbose
+      - name: Build & stage install
+        run: DESTDIR="$PWD/stage" ./build_and_install.sh
