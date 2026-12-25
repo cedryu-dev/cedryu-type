@@ -5,7 +5,11 @@
 <h1 align="center">Cedryu Type</h1>
 
 <p align="center">
-  A zero-Shift smart Zhuyin (Bopomofo) & English input method engine for <b>Fcitx 5</b>, written in <b>Rust</b> and C++.
+  A zero-Shift smart Zhuyin (Bopomofo) & English input method engine for <b>Fcitx 5</b> and <b>Windows (TSF)</b>, written in <b>Rust</b> and C++.
+</p>
+
+<p align="center">
+  <b>English</b> | <a href="README.zh-TW.md">繁體中文</a>
 </p>
 
 ## Quick Install (All Major Linux Distros)
@@ -19,30 +23,30 @@ curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install
 Press **`Ctrl + Space`** to start typing immediately.
 
 <!-- cedryu-windows-install:start -->
-### Windows（早期預覽版 / Early Preview）
+### Windows (Early Preview)
 
-> **狀態說明**：Windows 原生 TSF 輸入法目前已提供可用安裝檔，但尚未經過大量實機驗證，屬於早期預覽階段。Winget 套件清單目前仍在 `microsoft/winget-pkgs` 排隊審核中（尚未開放 `winget install`），現階段請直接下載安裝檔。
+> **Status**: A native Windows TSF input method installer is available as an early preview and has not yet undergone extensive real-device testing. The Winget package manifest is currently awaiting review in `microsoft/winget-pkgs` (`winget install` is not yet available), so please install directly from GitHub Releases in the meantime.
 
-#### 方式一：直接下載安裝檔
-1. 前往 [v0.5.1 Release 頁面](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.5.1) 下載 **`cedryu-type-setup-x64.exe`**（支援 Windows 10 / 11 64 位元；安裝至 `C:\Program Files\CedryuType\` 並自動註冊繁體中文輸入法）。
-2. 預期 SHA-256：`CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D`
-3. 雙擊執行安裝檔。因為本開源安裝檔尚未進行程式碼簽章，若出現 **「Windows 已保護您的電腦」**（SmartScreen）提示，請先確認來源為官方 GitHub Release（並核對上方 SHA-256），再點選 **「其他資訊」→「仍要執行」**。
-4. 安裝完成後，若語言列沒有立即出現 **Cedryu Type**，請重開應用程式，或登出後重新登入 Windows。
+#### Option 1: Direct Installer Download
+1. Download **`cedryu-type-setup-x64.exe`** from the [v0.5.1 Release page](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.5.1) (Windows 10 / 11, 64-bit; installs to `C:\Program Files\CedryuType\` and automatically registers the Traditional Chinese TSF profile).
+2. Expected SHA-256: `CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D`
+3. Run the installer. Because this open-source build is not yet code-signed, Windows SmartScreen may display **"Windows protected your PC."** Verify the file came from the official GitHub Release (and match the SHA-256 above), then click **More info → Run anyway**.
+4. If **Cedryu Type** does not appear in the language bar right away, restart your target application or sign out and back in to Windows.
 
-#### 方式二：使用 PowerShell 下載並核對雜湊值
+#### Option 2: Download & Verify via PowerShell
 ```powershell
 $out = "$env:TEMP\cedryu-type-setup-x64.exe"
-Invoke-WebRequest "[https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.1/cedryu-type-setup-x64.exe](https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.1/cedryu-type-setup-x64.exe)" -OutFile $out
+Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.1/cedryu-type-setup-x64.exe" -OutFile $out
 Get-FileHash $out -Algorithm SHA256
-# 預期 SHA-256：CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D
+# Expected SHA-256: CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D
 Start-Process $out -Verb RunAs -Wait
 ```
 
-#### 疑難排解與解除安裝
-- **找不到 DLL 或無法啟動輸入法**：請先安裝微軟官方 [Visual C++ v14 可轉散發套件 (x64)](https://aka.ms/vc14/vc_redist.x64.exe)（含 x64 與 ARM64 執行檔），再重開應用程式。
-- **問題回報**：歡迎至 [GitHub Issues](https://github.com/cedryu-dev/cedryu-type/issues) 回報並附上 Windows 版本與發生問題的應用程式名稱。
-- **解除安裝**：開啟 Windows **設定 → 應用程式 → 已安裝的應用程式**，移除 **Cedryu Type**。
-- **授權說明**：本專案採 `GPL-3.0-or-later`，安裝目錄內附帶 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與 `LICENSES\LGPL-2.1.txt`。
+#### Troubleshooting & Uninstall
+- **Missing DLL / IME fails to load**: Install the latest official [Microsoft Visual C++ v14 Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) (includes both x64 and ARM64 binaries), then restart your app.
+- **Feedback**: Report candidate window positioning, high-DPI rendering, or compatibility issues on [GitHub Issues](https://github.com/cedryu-dev/cedryu-type/issues) with your Windows version and the affected app name.
+- **Uninstall**: Open Windows **Settings → Apps → Installed apps** and remove **Cedryu Type** to cleanly remove files and unregister the TSF profile.
+- **Licensing**: Licensed under `GPL-3.0-or-later`. Full license texts and third-party notices (`LICENSE`, `THIRD_PARTY_NOTICES.md`, and `LICENSES\LGPL-2.1.txt`) are bundled in the installation directory.
 <!-- cedryu-windows-install:end -->
 
 ## Settings & Management (`cedryu-ctl`)
@@ -75,5 +79,5 @@ Open **"Cedryu Type Settings"** from your desktop app menu, or run `cedryu-ctl` 
 ~~~
 
 ## License
-Licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`).
-The embedded English word frequency list is derived from `google-10000-english` (MIT License).
+Licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`); see [LICENSE](LICENSE).
+For bundled third-party components (`libchewing`, `libchewing-data`, and the derived `data/en_words.txt` word list based on `google-10000-english`, including upstream usage restrictions), see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
