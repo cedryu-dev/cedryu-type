@@ -124,7 +124,12 @@ jobs:
           if ($env:CHEWING_DATA_DIR -and (Test-Path $env:CHEWING_DATA_DIR)) {
             Copy-Item -Path $env:CHEWING_DATA_DIR -Destination "windows\dist\chewing_data" -Recurse -Force
           }
-          Copy-Item "LICENSE" "windows\dist\LICENSE.txt" -Force
+          foreach ($lic in @("LICENSE", "LICENSE.txt", "COPYING")) {
+            if (Test-Path $lic) {
+              Copy-Item $lic "windows\dist\LICENSE.txt" -Force
+              break
+            }
+          }
           Copy-Item "windows\README.md" "windows\dist\README.md" -Force
 
       - name: Run Windows C++ DLL smoke test
