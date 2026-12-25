@@ -77,9 +77,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          git clone --depth 1 --branch v0.11.0 https://github.com/chewing/libchewing.git C:\libchewing-src
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone --depth 1 --recurse-submodules --shallow-submodules --branch v0.11.0 https://github.com/chewing/libchewing.git C:\libchewing-src
           Push-Location C:\libchewing-src
-          cmake --preset rust-release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF --install-prefix C:\libchewing-out
+          cmake --preset rust-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF --install-prefix C:\libchewing-out
           cmake --build build --target install
           Pop-Location
 
