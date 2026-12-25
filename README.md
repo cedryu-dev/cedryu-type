@@ -28,7 +28,7 @@ Press **`Ctrl + Space`** to start typing immediately.
 > **Status**: A native Windows TSF input method installer is available as an early preview and has not yet undergone extensive real-device testing. The Winget package manifest is currently awaiting review in `microsoft/winget-pkgs` (`winget install` is not yet available), so please install directly from GitHub Releases in the meantime.
 
 #### Option 1: Direct Installer Download
-1. Download **`cedryu-type-setup-x64.exe`** from the [v0.5.2 Release page](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.5.2) (Windows 10 / 11, 64-bit; installs to `C:\Program Files\CedryuType\` and automatically registers the Traditional Chinese TSF profile).
+1. Download **`cedryu-type-setup-x64.exe`** from the [v0.6.0 Release page](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.6.0) (Windows 10 / 11, 64-bit; installs to `C:\Program Files\CedryuType\` and automatically registers the Traditional Chinese TSF profile).
 2. Expected SHA-256: `6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D`
 3. Run the installer. Because this open-source build is not yet code-signed, Windows SmartScreen may display **"Windows protected your PC."** Verify the file came from the official GitHub Release (and match the SHA-256 above), then click **More info → Run anyway**.
 4. If **Cedryu Type** does not appear in the language bar right away, restart your target application or sign out and back in to Windows.
@@ -36,7 +36,7 @@ Press **`Ctrl + Space`** to start typing immediately.
 #### Option 2: Download & Verify via PowerShell
 ```powershell
 $out = "$env:TEMP\cedryu-type-setup-x64.exe"
-Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.2/cedryu-type-setup-x64.exe" -OutFile $out
+Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.6.0/cedryu-type-setup-x64.exe" -OutFile $out
 Get-FileHash $out -Algorithm SHA256
 # Expected SHA-256: 6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D
 Start-Process $out -Verb RunAs -Wait
@@ -65,7 +65,10 @@ Open **"Cedryu Type Settings"** from your desktop app menu, or run `cedryu-ctl` 
 ## Features
 - **Zero-Shift Trilingual Auto Switching (Zhuyin / English / Japanese)**: Context-aware switching across Zhuyin, English (10,000+ words), and Japanese Romaji (auto Kana/Kanji conversion with contextual particle detection such as `wa`, `wo`, `no`, `to`, `ni`, `de`, `ga`, `mo`, `ka`, `ne`, `yo`, `desu`, `masu`) on standard US QWERTY (`KB_DEFAULT`).
 - **Two-Layer Surrounding Text Context**: Reads text before the cursor via Fcitx 5 `surroundingText` (Linux) and TSF `ITfRange::GetText` (Windows) when not composing, falling back to session momentum so mid-sentence continuations stay accurate without disturbing preedit.
-- **Japanese Phrase Isolation**: Keeps Japanese Kanji conversions out of the Chinese user phrase dictionary (`user_phrases.tsv`) to prevent cross-language pollution.
+- **Japanese DP Sentence Segmentation & Phrase Isolation**: Converts continuous Romaji sentences and verb conjugations (`watashiwagakuseidesu`, `nihongowohanasemasu`, `tabemasen`) via dynamic programming while keeping Japanese Kanji out of `user_phrases.tsv`.
+- **App-Aware Weighting & Bigram Context**: Adapts short-code scoring by active app (IDEs/terminals vs. chat apps) and surrounding word pairs (e.g., English grammar locks and Chinese tech verbs followed by `git`/`api`/`vm`).
+- **Bidirectional Splitting & Toneless Multi-Syllable Zhuyin**: Splits glued Zhuyin+English / English+Zhuyin tokens (`vu.bug`, `d9api`, `hellosu`) and predicts 2–3 syllable Zhuyin phrases when first-tone spaces are missed (`rupwu0`, `d9g3`).
+- **Backspace-Retype Behavioral Learning**: Automatically adapts per-token trilingual preferences when you backspace a recent commit and retype it in another language.
 - **Smart Typo Correction & Autocomplete**: Real-time Damerau-Levenshtein typo fixes (`pyhton` → `python`) and prefix completions via `Tab`.
 - **Personal Vocabulary & Feedback Learning**: Automatically learns custom English words (`user_words.tsv`) and remembers `Tab` language flips (`user_prefs.tsv`).
 - **Arrow-Key Candidate Navigation**: Full arrow-key selection with auto-paging for both Zhuyin and English/snippet suggestions (`↓`, `←/→/↑/↓`, `Enter`/`Space`, `1–9`).
