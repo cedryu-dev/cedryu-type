@@ -1,0 +1,6 @@
+/target/
+*.so
+*.a
+*.o
+*~
+.DS_Store
