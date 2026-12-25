@@ -525,7 +525,7 @@ std::string processActionTokens(std::string &commit) {
     }
 
     // 保底清除未知 \x01@ 控制字元，絕不洩漏進輸入框
-    while (auto pos = commit.find('\x01') != std::string::npos) {
+    for (size_t pos = commit.find('\x01'); pos != std::string::npos; pos = commit.find('\x01')) {
         commit.erase(pos, 1);
     }
     return {};

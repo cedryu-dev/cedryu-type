@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install
 > **狀態說明**：Windows 原生 TSF 輸入法目前已提供可用安裝檔，但尚未經過大量實機驗證，屬於早期預覽階段。Winget 套件清單目前仍在 `microsoft/winget-pkgs` 排隊審核中（尚未開放 `winget install`），現階段請直接下載安裝檔。
 
 ### 方式一：直接下載安裝檔
-1. 前往 [v0.6.0 Release 頁面](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.6.0) 下載 **`cedryu-type-setup-x64.exe`**（支援 Windows 10 / 11 64 位元；會安裝至 `C:\Program Files\CedryuType\` 並自動註冊繁體中文輸入法）。
+1. 前往 [v0.7.0 Release 頁面](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.7.0) 下載 **`cedryu-type-setup-x64.exe`**（支援 Windows 10 / 11 64 位元；會安裝至 `C:\Program Files\CedryuType\` 並自動註冊繁體中文輸入法）。
 2. 預期 SHA-256：`EB3A35A2C690F5F8CF7D9DBA195E3CF53736304C9D799ECF6DF334E964CA8096`
 3. 雙擊執行安裝檔。因為本開源安裝檔尚未進行程式碼簽章，若出現 **「Windows 已保護您的電腦」**（SmartScreen）提示，請先確認來源為官方 GitHub Release（並核對上方 SHA-256），再點選 **「其他資訊」→「仍要執行」**。
 4. 安裝完成後，若語言列沒有立即出現 **Cedryu Type**，請重開要輸入文字的應用程式，或登出後重新登入 Windows。
@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install
 
 ~~~powershell
 $out = "$env:TEMP\cedryu-type-setup-x64.exe"
-Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.6.0/cedryu-type-setup-x64.exe" -OutFile $out
+Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.7.0/cedryu-type-setup-x64.exe" -OutFile $out
 Get-FileHash $out -Algorithm SHA256
 # 預期 SHA-256：EB3A35A2C690F5F8CF7D9DBA195E3CF53736304C9D799ECF6DF334E964CA8096
 Start-Process $out -Verb RunAs -Wait
@@ -68,6 +68,7 @@ Start-Process $out -Verb RunAs -Wait
 - **應用程式感知與 Bigram 雙詞語境**：依前景程式（IDE／終端機 vs. 聊天軟體）與游標前文搭配詞（英文片語鎖定、中文動詞後接 `git`/`api`/`vm`）動態微調短碼權重。
 - **雙向跨語言切分與漏打一聲預判**：支援中英／英中雙向黏連自動拆解（如 `vu.bug`、`d9api`、`hellosu`），並能拆解漏按一聲空白鍵的 2～3 音節連打注音（如 `rupwu0`、`d9g3`）。
 - **退格重打無感學習**：短時間內按 `Backspace` 刪掉剛送出的詞並改用另一語言重打時，自動強化個人三語偏好權重。
+- **互動式小助理氣泡與高畫質設定介面**：點選候選列右上角向量機器人圖示（或按 `Ctrl + /`、`` ` ``）即可展開四分頁工具氣泡（`常用`／`工具`／`快捷詞`／`符號`），內建日期計算、OS 安全亂數 UUID／16 碼密碼、安全剪貼簿網址追蹤碼清理與 Markdown 格式化、`{clipboard}` 快捷詞代入及結果提示；Windows 端並升級 Per-Monitor DPI v2 卡片式設定與互動試打教學視窗（`--guide`）。
 - **智慧拼字校正與自動補全**：即時 Damerau-Levenshtein 錯字修正（`pyhton` → `python`），並支援按 `Tab` 前綴補全。
 - **個人詞庫與回饋學習**：自動學習自訂英文單字（`user_words.tsv`），並記住使用 `Tab` 切換語言的偏好（`user_prefs.tsv`）。
 - **方向鍵選字與自動翻頁**：注音與英文／片語候選皆支援方向鍵選字與自動翻頁（`↓`、`←/→/↑/↓`、`Enter`/`Space`、`1–9`）。
