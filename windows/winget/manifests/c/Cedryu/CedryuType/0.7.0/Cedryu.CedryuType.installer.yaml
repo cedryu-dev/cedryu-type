@@ -14,6 +14,6 @@ Dependencies:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/cedryu-dev/cedryu-type/releases/download/v0.7.0/cedryu-type-setup-x64.exe
-    InstallerSha256: EB3A35A2C690F5F8CF7D9DBA195E3CF53736304C9D799ECF6DF334E964CA8096
+    InstallerSha256: CAA1D9E0DF74307D509650CA604FE1FB2CC9AE1B73E72ECB0DEFFADE9BEF7899
 ManifestType: installer
 ManifestVersion: 1.12.0
