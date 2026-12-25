@@ -20,5 +20,8 @@ You may replace `chewing-msvc.dll` with a compatible modified version built from
 - **Source code:** https://codeberg.org/chewing/libchewing-data
 - **Note:** Bundled dictionary files are built from the `libchewing-data` snapshot packaged with `libchewing` v0.11.0. Refer to the upstream `COPYING` / `README` files in that repository for the exact terms and dictionary references of the snapshot used.
 
-## Built-in English word list / other bundled assets
-- TODO: Confirm and document the source and license of any built-in English dictionary or word frequency files bundled in `src/` before final public distribution.
+## Built-in English word list (`data/en_words.txt`)
+- **Base upstream source:** `google-10000-english.txt` from https://github.com/first20hours/google-10000-english (edited/cleanup by Josh Kaufman), derived from Peter Norvig's compilation of frequent English words from the Google Web Trillion Word Corpus (Thorsten Brants and Alex Franz), distributed by the Linguistic Data Consortium (LDC).
+- **Local modifications:** Developer/technical abbreviations and terms (e.g., `ai`, `api`, `cli`, `docker`, `ctrl`, etc.) were prepended/merged and the list was filtered to 9,938 entries.
+- **License & restriction notice:** Per the upstream `LICENSE.md` of `first20hours/google-10000-english`, educational and personal/research use is permitted under the LDC license, Peter Norvig's MIT license for his contributions, and US fair use doctrine; upstream does **not** recommend commercial use of this dataset without licensing it from the Linguistic Data Consortium.
+  - This notice applies specifically to `data/en_words.txt`; downstream users redistributing Cedryu Type commercially should verify compliance or replace `data/en_words.txt` with a separately licensed or public-domain word list.
