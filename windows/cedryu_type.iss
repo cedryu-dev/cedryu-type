@@ -39,7 +39,14 @@ Source: "dist\cedryu_core.dll"; DestDir: "{app}"; Flags: ignoreversion restartre
 Source: "dist\chewing-msvc.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "dist\chewing_data\*"; DestDir: "{app}\chewing_data"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "dist\cedryu_tsf.dll"; DestDir: "{app}"; Flags: ignoreversion regserver 64bit restartreplace uninsrestartdelete
+Source: "dist\cedryu-settings.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "dist\register_tsf.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSES\LGPL-2.1.txt"; DestDir: "{app}\LICENSES"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Cedryu Type 設定"; Filename: "{app}\cedryu-settings.exe"; Comment: "開啟 Cedryu Type 輸入法設定"
+
+[Run]
+Filename: "{app}\cedryu-settings.exe"; Description: "開啟 Cedryu Type 輸入法設定"; Flags: nowait postinstall skipifsilent

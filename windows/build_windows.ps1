@@ -32,6 +32,7 @@ try {
     }
     Copy-Item "src\cedryu_core.h" $DistDir -Force
     Copy-Item "windows\cedryu_core_loader.hpp" $DistDir -Force
+    Copy-Item "windows\cedryu_win_config.hpp" $DistDir -Force
 
     if ($env:CHEWING_DLL_PATH -and (Test-Path $env:CHEWING_DLL_PATH)) {
         Copy-Item $env:CHEWING_DLL_PATH $DistDir -Force
@@ -45,9 +46,20 @@ try {
             /Fo:target\cedryu_tsf.obj `
             /Fe:"$DistDir\cedryu_tsf.dll" `
             /link /DEF:windows\cedryu_tsf.def /IMPLIB:target\cedryu_tsf.lib `
-            ole32.lib oleaut32.lib uuid.lib advapi32.lib user32.lib gdi32.lib
+            ole32.lib oleaut32.lib uuid.lib advapi32.lib user32.lib gdi32.lib shell32.lib
         if ($LASTEXITCODE -ne 0) {
             throw "cedryu_tsf.dll 編譯失敗 (exit code: $LASTEXITCODE)"
+        }
+
+        Write-Host "==> 編譯 Windows 設定程式 cedryu-settings.exe..."
+        cl.exe /nologo /O2 /MT /std:c++17 /EHsc /utf-8 `
+            windows\cedryu_settings.cpp `
+            /Fo:target\cedryu_settings.obj `
+            /Fe:"$DistDir\cedryu-settings.exe" `
+            /link /SUBSYSTEM:WINDOWS `
+            user32.lib gdi32.lib comctl32.lib advapi32.lib shell32.lib ole32.lib
+        if ($LASTEXITCODE -ne 0) {
+            throw "cedryu-settings.exe 編譯失敗 (exit code: $LASTEXITCODE)"
         }
         Copy-Item "windows\register_tsf.ps1" $DistDir -Force
         Copy-Item "LICENSE" $DistDir -Force
