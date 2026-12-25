@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="data/icons/fcitx-cedryu-type.svg" width="96" alt="Cedryu Type Icon" />
+  <img src="data/icons/cedryu-type-logo.png" width="96" alt="Cedryu Type Icon" />
 </p>
 
 <h1 align="center">Cedryu Type</h1>
