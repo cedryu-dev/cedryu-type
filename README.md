@@ -18,6 +18,33 @@ curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install
 
 Press **`Ctrl + Space`** to start typing immediately.
 
+<!-- cedryu-windows-install:start -->
+### Windows（早期預覽版 / Early Preview）
+
+> **狀態說明**：Windows 原生 TSF 輸入法目前已提供可用安裝檔，但尚未經過大量實機驗證，屬於早期預覽階段。Winget 套件清單目前仍在 `microsoft/winget-pkgs` 排隊審核中（尚未開放 `winget install`），現階段請直接下載安裝檔。
+
+#### 方式一：直接下載安裝檔
+1. 前往 [v0.5.1 Release 頁面](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.5.1) 下載 **`cedryu-type-setup-x64.exe`**（支援 Windows 10 / 11 64 位元；安裝至 `C:\Program Files\CedryuType\` 並自動註冊繁體中文輸入法）。
+2. 預期 SHA-256：`CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D`
+3. 雙擊執行安裝檔。因為本開源安裝檔尚未進行程式碼簽章，若出現 **「Windows 已保護您的電腦」**（SmartScreen）提示，請先確認來源為官方 GitHub Release（並核對上方 SHA-256），再點選 **「其他資訊」→「仍要執行」**。
+4. 安裝完成後，若語言列沒有立即出現 **Cedryu Type**，請重開應用程式，或登出後重新登入 Windows。
+
+#### 方式二：使用 PowerShell 下載並核對雜湊值
+```powershell
+$out = "$env:TEMP\cedryu-type-setup-x64.exe"
+Invoke-WebRequest "[https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.1/cedryu-type-setup-x64.exe](https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.1/cedryu-type-setup-x64.exe)" -OutFile $out
+Get-FileHash $out -Algorithm SHA256
+# 預期 SHA-256：CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D
+Start-Process $out -Verb RunAs -Wait
+```
+
+#### 疑難排解與解除安裝
+- **找不到 DLL 或無法啟動輸入法**：請先安裝微軟官方 [Visual C++ v14 可轉散發套件 (x64)](https://aka.ms/vc14/vc_redist.x64.exe)（含 x64 與 ARM64 執行檔），再重開應用程式。
+- **問題回報**：歡迎至 [GitHub Issues](https://github.com/cedryu-dev/cedryu-type/issues) 回報並附上 Windows 版本與發生問題的應用程式名稱。
+- **解除安裝**：開啟 Windows **設定 → 應用程式 → 已安裝的應用程式**，移除 **Cedryu Type**。
+- **授權說明**：本專案採 `GPL-3.0-or-later`，安裝目錄內附帶 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與 `LICENSES\LGPL-2.1.txt`。
+<!-- cedryu-windows-install:end -->
+
 ## Settings & Management (`cedryu-ctl`)
 
 Open **"Cedryu Type Settings"** from your desktop app menu, or run `cedryu-ctl` in your terminal:
