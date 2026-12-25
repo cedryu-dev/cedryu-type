@@ -155,6 +155,204 @@ impl LocalNow {
     }
 }
 
+const ACTION_OPEN_SETTINGS: &str = "\x01@OPEN_SETTINGS";
+const ACTION_OPEN_GUIDE: &str = "\x01@OPEN_GUIDE";
+const ACTION_OPEN_CONFIG_DIR: &str = "\x01@OPEN_CONFIG_DIR";
+const ACTION_CLIP_CLEAN_URL: &str = "\x01@CLIP_CLEAN_URL";
+const ACTION_CLIP_MD_LINK: &str = "\x01@CLIP_MD_LINK";
+const ACTION_CLIP_TRIM: &str = "\x01@CLIP_TRIM";
+const ACTION_CLIP_CODE: &str = "\x01@CLIP_CODE";
+const ACTION_CLIP_TPL_PREFIX: &str = "\x01@CLIP_TPL:";
+const GEN_UUID_SENTINEL: &str = "\x01#UUID";
+const GEN_PASS_SENTINEL: &str = "\x01#PASS16";
+
+static RNG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = y as i64 - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = m as u64;
+    let d = d as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y as i32, m as u32, d as u32)
+}
+
+fn format_offset_date(now: &LocalNow, days_delta: i64) -> String {
+    const WDAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+    let days = days_from_civil(now.year, now.mon as u32, now.day as u32) + days_delta;
+    let (y, m, d) = civil_from_days(days);
+    let widx = (days + 4).rem_euclid(7) as usize;
+    format!("{:04}-{:02}-{:02} ({})", y, m, d, WDAYS[widx])
+}
+
+fn days_until_next_monday(now: &LocalNow) -> i64 {
+    let days = days_from_civil(now.year, now.mon as u32, now.day as u32);
+    let widx = (days + 4).rem_euclid(7);
+    let diff = (8 - widx).rem_euclid(7);
+    if diff == 0 { 7 } else { diff }
+}
+
+fn greeting_for_hour(hour: i32) -> &'static str {
+    match hour {
+        5..=10 => "早安！",
+        11..=13 => "午安！",
+        14..=17 => "下午好！",
+        18..=21 => "晚安！",
+        _ => "夜深了，辛苦了！",
+    }
+}
+
+fn current_unix_secs() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs() as i64)
+}
+
+fn current_unix_millis() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as i64)
+}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[cfg(unix)]
+fn fill_os_random(buf: &mut [u8]) -> bool {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(buf))
+        .is_ok()
+}
+
+#[cfg(windows)]
+fn fill_os_random(buf: &mut [u8]) -> bool {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut std::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    status == 0
+}
+
+fn fill_secure_random(buf: &mut [u8]) {
+    if fill_os_random(buf) {
+        return;
+    }
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut seed = RandomState::new().build_hasher().finish() ^ nanos;
+    for chunk in buf.chunks_mut(8) {
+        let seq = RNG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        seed = splitmix64(seed ^ seq.rotate_left(17));
+        let bytes = seed.to_le_bytes();
+        for (dst, src) in chunk.iter_mut().zip(bytes.iter()) {
+            *dst = *src;
+        }
+    }
+}
+
+fn next_rand_index(bound: usize) -> usize {
+    debug_assert!(bound > 0 && bound <= 256);
+    let limit = (256 / bound) * bound;
+    let mut b = [0u8; 1];
+    loop {
+        fill_secure_random(&mut b);
+        if (b[0] as usize) < limit {
+            return (b[0] as usize) % bound;
+        }
+    }
+}
+
+fn generate_uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    fill_secure_random(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
+    )
+}
+
+fn generate_password(len: usize) -> String {
+    const UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const LOWER: &[u8] = b"abcdefghijkmnpqrstuvwxyz";
+    const DIGIT: &[u8] = b"23456789";
+    const SYM: &[u8] = b"!@#$%^&*-_=+?";
+    const ALL: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%^&*-_=+?";
+
+    let target = len.max(8);
+    let mut chars = Vec::with_capacity(target);
+    chars.push(UPPER[next_rand_index(UPPER.len())]);
+    chars.push(LOWER[next_rand_index(LOWER.len())]);
+    chars.push(DIGIT[next_rand_index(DIGIT.len())]);
+    chars.push(SYM[next_rand_index(SYM.len())]);
+    while chars.len() < target {
+        chars.push(ALL[next_rand_index(ALL.len())]);
+    }
+    for i in (1..chars.len()).rev() {
+        let j = next_rand_index(i + 1);
+        chars.swap(i, j);
+    }
+    String::from_utf8(chars).unwrap_or_default()
+}
+
+fn truncate_preview(s: &str, max_chars: usize) -> String {
+    let flat = s.replace('\r', "").replace('\n', "↵");
+    let mut count = 0usize;
+    let mut out = String::new();
+    for ch in flat.chars() {
+        if count >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+
 fn expand_dynamic_vars(raw: &str) -> String {
     if !raw.contains('{') {
         return raw.to_string();
@@ -532,49 +730,209 @@ const SYMBOL_CATEGORIES: &[SymbolCategory] = &[
     },
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssistantTab {
+    Quick,
+    Tools,
+    Snippets,
+    Symbols(usize),
+}
+
+#[derive(Clone)]
+struct AssistantItem {
+    label: String,
+    value: String,
+    tag: String,
+    preview: String,
+}
+
 #[derive(Clone)]
 struct SymbolPanelState {
-    cat_idx: usize, // 0..4 為符號分類，4 為快捷文字本
+    tab: AssistantTab,
     cursor: usize,
-    items: Vec<(String, String)>,
+    items: Vec<AssistantItem>,
 }
 
 impl SymbolPanelState {
-    fn open_category(cat_idx: usize) -> Self {
-        let total_cats = SYMBOL_CATEGORIES.len() + 1;
-        let idx = cat_idx % total_cats;
+    fn open_tab(tab: AssistantTab) -> Self {
         let mut items = Vec::new();
-        if idx < SYMBOL_CATEGORIES.len() {
-            let cat = &SYMBOL_CATEGORIES[idx];
-            for &sym in cat.items {
-                items.push((sym.to_string(), cat.name.to_string()));
+        let tab = match tab {
+            AssistantTab::Symbols(i) => AssistantTab::Symbols(i % SYMBOL_CATEGORIES.len()),
+            other => other,
+        };
+        match tab {
+            AssistantTab::Quick => {
+                if let Some(now) = current_local_now() {
+                    let iso = now.iso_date();
+                    let zh = now.zh_date();
+                    let hm = now.hm_time();
+                    let tomorrow = format_offset_date(&now, 1);
+                    let plus3 = format_offset_date(&now, 3);
+                    let next_mon = format_offset_date(&now, days_until_next_monday(&now));
+                    let greet = greeting_for_hour(now.hour).to_string();
+                    items.push(AssistantItem { label: "今日日期".into(), value: iso.clone(), tag: "ISO".into(), preview: iso });
+                    items.push(AssistantItem { label: "中文日期".into(), value: zh.clone(), tag: "日期".into(), preview: zh });
+                    items.push(AssistantItem { label: "現在時間".into(), value: hm.clone(), tag: "時間".into(), preview: hm });
+                    items.push(AssistantItem { label: "明天".into(), value: tomorrow.clone(), tag: "+1天".into(), preview: tomorrow });
+                    items.push(AssistantItem { label: "+3 天".into(), value: plus3.clone(), tag: "+3天".into(), preview: plus3 });
+                    items.push(AssistantItem { label: "下週一".into(), value: next_mon.clone(), tag: "週一".into(), preview: next_mon });
+                    items.push(AssistantItem { label: "時段問候".into(), value: greet.clone(), tag: "問候".into(), preview: greet });
+                }
+                items.push(AssistantItem {
+                    label: "互動教學與試打".into(),
+                    value: ACTION_OPEN_GUIDE.into(),
+                    tag: "教學".into(),
+                    preview: "開啟教學分頁".into(),
+                });
+                items.push(AssistantItem {
+                    label: "開啟設定視窗".into(),
+                    value: ACTION_OPEN_SETTINGS.into(),
+                    tag: "設定".into(),
+                    preview: "DPI・主題・遊戲".into(),
+                });
             }
-        } else {
-            if let Ok(guard) = snippets_lock().read() {
-                for (trig, val) in guard.iter().take(9) {
-                    let expanded = expand_dynamic_vars(val);
-                    items.push((expanded, format!("快捷:{trig}")));
+            AssistantTab::Tools => {
+                items.push(AssistantItem {
+                    label: "清理網址追蹤碼".into(),
+                    value: ACTION_CLIP_CLEAN_URL.into(),
+                    tag: "剪貼簿".into(),
+                    preview: "移除 utm/fbclid/si".into(),
+                });
+                items.push(AssistantItem {
+                    label: "剪貼簿轉 MD 連結".into(),
+                    value: ACTION_CLIP_MD_LINK.into(),
+                    tag: "剪貼簿".into(),
+                    preview: "[](clean_url)".into(),
+                });
+                items.push(AssistantItem {
+                    label: "整理剪貼簿空白".into(),
+                    value: ACTION_CLIP_TRIM.into(),
+                    tag: "剪貼簿".into(),
+                    preview: "去除首尾空白與空行".into(),
+                });
+                items.push(AssistantItem {
+                    label: "包成行內程式碼".into(),
+                    value: ACTION_CLIP_CODE.into(),
+                    tag: "剪貼簿".into(),
+                    preview: "`剪貼簿內容`".into(),
+                });
+                items.push(AssistantItem {
+                    label: "安全隨機 UUID v4".into(),
+                    value: GEN_UUID_SENTINEL.into(),
+                    tag: "產生".into(),
+                    preview: "OS 安全亂數產生".into(),
+                });
+                items.push(AssistantItem {
+                    label: "16 碼高強度密碼".into(),
+                    value: GEN_PASS_SENTINEL.into(),
+                    tag: "產生".into(),
+                    preview: "英數符號・避易混淆".into(),
+                });
+                if let Some(ts) = current_unix_secs() {
+                    let s = ts.to_string();
+                    items.push(AssistantItem { label: "Unix 時間戳 (秒)".into(), value: s.clone(), tag: "時間".into(), preview: s });
+                }
+                if let Some(ms) = current_unix_millis() {
+                    let s = ms.to_string();
+                    items.push(AssistantItem { label: "Unix 時間戳 (毫秒)".into(), value: s.clone(), tag: "時間".into(), preview: s });
                 }
             }
-            if items.is_empty() {
-                items.push(("（尚未設定快捷詞）".to_string(), "提示".to_string()));
+            AssistantTab::Snippets => {
+                if let Ok(guard) = snippets_lock().read() {
+                    for (trig, val) in guard.iter().take(9) {
+                        let expanded = expand_dynamic_vars(val);
+                        let has_clip = expanded.contains("{clipboard}");
+                        let out_val = if has_clip {
+                            format!("{ACTION_CLIP_TPL_PREFIX}{expanded}")
+                        } else {
+                            expanded.clone()
+                        };
+                        items.push(AssistantItem {
+                            label: truncate_preview(&expanded, 22),
+                            value: out_val,
+                            tag: format!("快捷:{trig}"),
+                            preview: if has_clip { "會代入剪貼簿".into() } else { String::new() },
+                        });
+                    }
+                }
+                if items.is_empty() {
+                    items.push(AssistantItem {
+                        label: "尚未設定快捷詞".into(),
+                        value: ACTION_OPEN_CONFIG_DIR.into(),
+                        tag: "開啟資料夾".into(),
+                        preview: "編輯 snippets.tsv".into(),
+                    });
+                }
+            }
+            AssistantTab::Symbols(cat_idx) => {
+                let cat = &SYMBOL_CATEGORIES[cat_idx];
+                for &sym in cat.items.iter().take(9) {
+                    items.push(AssistantItem {
+                        label: sym.to_string(),
+                        value: sym.to_string(),
+                        tag: cat.name.to_string(),
+                        preview: String::new(),
+                    });
+                }
             }
         }
-        Self { cat_idx: idx, cursor: 0, items }
+        Self { tab, cursor: 0, items }
+    }
+
+    fn open_category(cat_idx: usize) -> Self {
+        if cat_idx < SYMBOL_CATEGORIES.len() {
+            Self::open_tab(AssistantTab::Symbols(cat_idx))
+        } else if cat_idx == SYMBOL_CATEGORIES.len() {
+            Self::open_tab(AssistantTab::Snippets)
+        } else {
+            Self::open_tab(AssistantTab::Quick)
+        }
+    }
+
+    fn next_on_tab(&self) -> AssistantTab {
+        match self.tab {
+            AssistantTab::Quick => AssistantTab::Tools,
+            AssistantTab::Tools => AssistantTab::Snippets,
+            AssistantTab::Snippets => AssistantTab::Symbols(0),
+            AssistantTab::Symbols(i) if i + 1 < SYMBOL_CATEGORIES.len() => AssistantTab::Symbols(i + 1),
+            AssistantTab::Symbols(_) => AssistantTab::Quick,
+        }
+    }
+
+    fn next_on_space(&self) -> AssistantTab {
+        match self.tab {
+            AssistantTab::Symbols(_) => AssistantTab::Snippets,
+            AssistantTab::Quick => AssistantTab::Tools,
+            AssistantTab::Tools => AssistantTab::Snippets,
+            AssistantTab::Snippets => AssistantTab::Quick,
+        }
     }
 
     fn header_preedit(&self) -> String {
-        if self.cat_idx < SYMBOL_CATEGORIES.len() {
-            format!("符號［{}］Tab換類 / Space快捷本", SYMBOL_CATEGORIES[self.cat_idx].name)
-        } else {
-            "快捷文字本［Tab換類］".to_string()
+        match self.tab {
+            AssistantTab::Quick => "🤖 Cedryu 小助理［常用］工具｜快捷詞｜符號".to_string(),
+            AssistantTab::Tools => "🤖 Cedryu 小助理 常用［工具］快捷詞｜符號".to_string(),
+            AssistantTab::Snippets => "🤖 Cedryu 小助理 常用｜工具［快捷詞］符號".to_string(),
+            AssistantTab::Symbols(i) => {
+                format!(
+                    "🤖 Cedryu 小助理 常用｜工具｜快捷詞［符號·{}］",
+                    SYMBOL_CATEGORIES[i].name
+                )
+            }
         }
     }
 
     fn display_labels(&self) -> Vec<String> {
         self.items
             .iter()
-            .map(|(v, tag)| format!("{}\t{tag}", v.replace('\n', "↵")))
+            .map(|it| {
+                let lbl = it.label.replace('\n', "↵");
+                if it.preview.is_empty() {
+                    format!("{lbl}\t{}", it.tag)
+                } else {
+                    format!("{lbl}\t{}｜{}", it.tag, it.preview.replace('\n', "↵"))
+                }
+            })
             .collect()
     }
 }
@@ -2386,17 +2744,37 @@ impl CedryuSession {
     fn select_candidate(&mut self, local_idx: usize) -> EngineOutput {
         let cfg = current_config();
         if let Some(panel) = self.symbol_panel.take() {
-            if let Some((val, tag)) = panel.items.get(local_idx) {
-                if tag == "提示" {
-                    return EngineOutput { handled: true, ..Default::default() };
+            if let Some(item) = panel.items.get(local_idx) {
+                if item.tag == "提示" {
+                    return self.render(String::new());
                 }
+                if item.value.starts_with("\x01@") {
+                    return self.render(item.value.clone());
+                }
+                let out_text = if item.value == GEN_UUID_SENTINEL {
+                    generate_uuid_v4()
+                } else if item.value == GEN_PASS_SENTINEL {
+                    generate_password(16)
+                } else {
+                    item.value.clone()
+                };
                 self.english_streak = 0;
                 self.jp_streak = 0;
-                self.update_tail_from_text(val);
-                self.record_committed_text(val);
-                return EngineOutput { handled: true, commit_text: val.clone(), ..Default::default() };
+                self.update_tail_from_text(&out_text);
+                self.record_committed_text(&out_text);
+                if self.token.is_empty() && !self.chewing.has_buffer() {
+                    return EngineOutput {
+                        handled: true,
+                        commit_text: out_text,
+                        ..Default::default()
+                    };
+                }
+                let mut out = self.flush_all("");
+                out.handled = true;
+                out.commit_text.push_str(&out_text);
+                return out;
             }
-            return EngineOutput { handled: true, ..Default::default() };
+            return self.render(String::new());
         }
         if self.token.is_empty() && !self.chewing.is_selecting() && !self.phrase_preds.is_empty() {
             if let Some(pred) = self.phrase_preds.get(local_idx).cloned() {
@@ -2535,9 +2913,39 @@ impl CedryuSession {
         }
     }
 
+    fn toggle_assistant_panel(&mut self) -> EngineOutput {
+        if self.symbol_panel.is_some() {
+            self.symbol_panel = None;
+        } else {
+            self.symbol_panel = Some(SymbolPanelState::open_tab(AssistantTab::Quick));
+        }
+        self.render(String::new())
+    }
+
+    fn switch_assistant_tab(&mut self, tab_idx: u32) -> EngineOutput {
+        let next = match tab_idx {
+            0 => AssistantTab::Quick,
+            1 => AssistantTab::Tools,
+            2 => AssistantTab::Snippets,
+            _ => match self.symbol_panel.as_ref().map(|p| p.tab) {
+                Some(AssistantTab::Symbols(i)) => AssistantTab::Symbols((i + 1) % SYMBOL_CATEGORIES.len()),
+                _ => AssistantTab::Symbols(0),
+            },
+        };
+        self.symbol_panel = Some(SymbolPanelState::open_tab(next));
+        self.render(String::new())
+    }
+
     fn process(&mut self, kind: u32, cp: u32, ctrl: bool) -> EngineOutput {
         let cfg = current_config();
         self.chewing.sync_page_size(cfg.candidate_page_size);
+
+        if kind == 12 {
+            return self.toggle_assistant_panel();
+        }
+        if (13..=16).contains(&kind) {
+            return self.switch_assistant_tab(kind - 13);
+        }
 
         if ctrl {
             if cfg.enable_quick_punctuation && kind == 0 {
@@ -2556,7 +2964,7 @@ impl CedryuSession {
             return EngineOutput::default();
         }
 
-        // 重音鍵（`）分類符號面板／快捷文字本開啟中
+        // 重音鍵（`）符號表／快捷文字本／🤖 小助理氣泡開啟中
         if self.symbol_panel.is_some() {
             match kind {
                 0 => {
@@ -2575,15 +2983,18 @@ impl CedryuSession {
                     }
                     return self.render(String::new());
                 }
-                3 => { // Tab 切換類別
+                3 => { // Tab 切換分頁／符號子類
                     if let Some(panel) = &self.symbol_panel {
-                        let next_cat = panel.cat_idx + 1;
-                        self.symbol_panel = Some(SymbolPanelState::open_category(next_cat));
+                        let next_tab = panel.next_on_tab();
+                        self.symbol_panel = Some(SymbolPanelState::open_tab(next_tab));
                     }
                     return self.render(String::new());
                 }
-                4 => { // Space 直接切到快捷文字本
-                    self.symbol_panel = Some(SymbolPanelState::open_category(SYMBOL_CATEGORIES.len()));
+                4 => { // Space 快切（符號→快捷詞；其他分頁依序切換）
+                    if let Some(panel) = &self.symbol_panel {
+                        let next_tab = panel.next_on_space();
+                        self.symbol_panel = Some(SymbolPanelState::open_tab(next_tab));
+                    }
                     return self.render(String::new());
                 }
                 6 | 8 => {
@@ -2604,7 +3015,7 @@ impl CedryuSession {
                 }
                 1 | 5 => {
                     self.symbol_panel = None;
-                    return EngineOutput { handled: true, ..Default::default() };
+                    return self.render(String::new());
                 }
                 _ => return self.render(String::new()),
             }
@@ -3494,4 +3905,96 @@ fn test_v060_five_intelligence_upgrades() {
     s.english_streak = 0;
     s.surrounding_tail.clear();
     assert_eq!(s.clf.classify("vm", true, cfg, s.context_hint()), InputLang::English);
+}
+
+
+#[cfg(test)]
+mod assistant_bubble_tests {
+    use super::*;
+
+    #[test]
+    fn civil_date_math_and_greeting() {
+        let sample = LocalNow {
+            year: 2026,
+            mon: 12,
+            day: 26,
+            hour: 0,
+            min: 54,
+            wday_zh: "六",
+        };
+        assert_eq!(civil_from_days(days_from_civil(1970, 1, 1)), (1970, 1, 1));
+        assert_eq!(civil_from_days(days_from_civil(2026, 12, 26)), (2026, 12, 26));
+        assert_eq!(format_offset_date(&sample, 1), "2026-12-27 (日)");
+        assert_eq!(format_offset_date(&sample, 3), "2026-12-29 (二)");
+        assert_eq!(days_until_next_monday(&sample), 2);
+        assert_eq!(format_offset_date(&sample, days_until_next_monday(&sample)), "2026-12-28 (一)");
+        assert_eq!(greeting_for_hour(8), "早安！");
+        assert_eq!(greeting_for_hour(12), "午安！");
+        assert_eq!(greeting_for_hour(15), "下午好！");
+        assert_eq!(greeting_for_hour(20), "晚安！");
+        assert_eq!(greeting_for_hour(0), "夜深了，辛苦了！");
+    }
+
+    #[test]
+    fn csprng_uuid_and_password_quality() {
+        let a = generate_uuid_v4();
+        let b = generate_uuid_v4();
+        assert_eq!(a.len(), 36);
+        assert_eq!(a.as_bytes()[14], b'4');
+        assert!(matches!(a.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+        assert_ne!(a, b);
+
+        let pw = generate_password(16);
+        assert_eq!(pw.len(), 16);
+        assert!(pw.bytes().any(|c| c.is_ascii_uppercase()));
+        assert!(pw.bytes().any(|c| c.is_ascii_lowercase()));
+        assert!(pw.bytes().any(|c| c.is_ascii_digit()));
+        assert!(pw.bytes().any(|c| b"!@#$%^&*-_=+?".contains(&c)));
+        assert!(!pw.bytes().any(|c| b"IOlo01".contains(&c)));
+    }
+
+    #[test]
+    fn assistant_tabs_actions_and_buffer_preservation() {
+        for tab in [
+            AssistantTab::Quick,
+            AssistantTab::Tools,
+            AssistantTab::Snippets,
+            AssistantTab::Symbols(0),
+        ] {
+            let p = SymbolPanelState::open_tab(tab);
+            assert!(!p.items.is_empty() && p.items.len() <= 9);
+            assert!(p.header_preedit().contains("Cedryu 小助理"));
+        }
+
+        let mut s = CedryuSession::new();
+        s.clf = Classifier::in_memory();
+        s.reset();
+        s.process(0, b'a' as u32, false);
+        s.process(0, b'b' as u32, false);
+        assert_eq!(s.token, "ab");
+
+        // 開啟小助理 -> 切 Tools -> 切 Symbols -> 再按 12 關閉，組字 "ab" 無損保留
+        let o0 = s.process(12, 0, false);
+        assert!(o0.preedit_text.contains("［常用］"));
+        let o1 = s.process(14, 0, false);
+        assert!(o1.preedit_text.contains("［工具］"));
+        let o2 = s.process(15, 0, false);
+        assert!(o2.preedit_text.contains("［快捷詞］"));
+        let o3 = s.process(16, 0, false);
+        assert!(o3.preedit_text.contains("［符號·"));
+        let o3b = s.process(16, 0, false);
+        assert_ne!(o3.preedit_text, o3b.preedit_text);
+        let o_close = s.process(12, 0, false);
+        assert_eq!(s.token, "ab");
+        assert!(o_close.preedit_text.contains("ab"));
+
+        // 點「互動教學與試打」不送出或清掉原本的 "ab"
+        s.process(12, 0, false);
+        let idx_guide = s.symbol_panel.as_ref().unwrap().items
+            .iter().position(|it| it.value == ACTION_OPEN_GUIDE).unwrap();
+        let og = s.select_candidate(idx_guide);
+        assert_eq!(og.commit_text, ACTION_OPEN_GUIDE);
+        assert_eq!(s.token, "ab");
+        assert!(s.symbol_panel.is_none());
+    }
 }

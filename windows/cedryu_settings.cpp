@@ -34,6 +34,7 @@
 namespace {
 
 static const wchar_t *kSettingsWndClass = L"CedryuTypeSettingsWindow";
+static constexpr UINT kMsgOpenGuide = WM_APP + 101;
 
 enum CtrlId : int {
     ID_TAB_MAIN = 50,
@@ -151,7 +152,8 @@ public:
 
     ~SettingsApp() { destroy_gdi(); }
 
-    int run(int nCmdShow) {
+    int run(int nCmdShow, bool startGuide = false) {
+        active_tab_ = startGuide ? 1 : 0;
         cfg_ = cedryu::win::load_win_config();
         palette_ = build_palette(cfg_.theme_mode);
         rebuild_brushes();
@@ -609,6 +611,12 @@ private:
                 self->hwnd_ = hwnd;
                 self->dpi_ = get_dpi(hwnd);
                 self->layout_controls();
+                if (self->active_tab_ == 1 && self->edtSandbox_) SetFocus(self->edtSandbox_);
+                return 0;
+            case kMsgOpenGuide:
+                self->active_tab_ = 1;
+                self->layout_controls();
+                if (self->edtSandbox_) SetFocus(self->edtSandbox_);
                 return 0;
             case WM_DPICHANGED: {
                 self->dpi_ = HIWORD(wp);
@@ -723,9 +731,13 @@ private:
 } // namespace
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
+    std::wstring cmdLine = GetCommandLineW();
+    bool startGuide = (cmdLine.find(L"--guide") != std::wstring::npos);
+
     if (HWND existing = FindWindowW(kSettingsWndClass, nullptr)) {
         if (IsIconic(existing)) ShowWindow(existing, SW_RESTORE);
         SetForegroundWindow(existing);
+        if (startGuide) PostMessageW(existing, kMsgOpenGuide, 0, 0);
         return 0;
     }
 
@@ -736,5 +748,5 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     InitCommonControlsEx(&icex);
 
     SettingsApp app(hInst);
-    return app.run(nCmdShow);
+    return app.run(nCmdShow, startGuide);
 }

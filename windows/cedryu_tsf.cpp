@@ -342,6 +342,198 @@ public:
         }
     }
 
+    void fill_hline(int x0, int x1, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        if (!bits_ || a == 0 || y < 0 || y >= h_) return;
+        int sx = std::max(0, x0);
+        int ex = std::min(w_, x1);
+        uint32_t *row = bits_ + y * w_;
+        for (int x = sx; x < ex; ++x) blend_pixel(row[x], r, g, b, a);
+    }
+
+    void stroke_round_rect(const RECT &rc, float radius, float thickness,
+                           uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        if (!bits_ || a == 0 || thickness <= 0.0f) return;
+        int pad = static_cast<int>(std::ceil(thickness)) + 1;
+        int x0 = std::max(0, static_cast<int>(rc.left) - pad);
+        int y0 = std::max(0, static_cast<int>(rc.top) - pad);
+        int x1 = std::min(w_, static_cast<int>(rc.right) + pad);
+        int y1 = std::min(h_, static_cast<int>(rc.bottom) + pad);
+        if (x0 >= x1 || y0 >= y1) return;
+
+        float cx = 0.5f * static_cast<float>(rc.left + rc.right);
+        float cy = 0.5f * static_cast<float>(rc.top + rc.bottom);
+        float rw = 0.5f * static_cast<float>(rc.right - rc.left);
+        float rh = 0.5f * static_cast<float>(rc.bottom - rc.top);
+        float rad = std::max(0.0f, std::min(radius, std::min(rw, rh)));
+        float hx = rw - rad;
+        float hy = rh - rad;
+        float halfT = 0.5f * thickness;
+
+        for (int py = y0; py < y1; ++py) {
+            float dy = std::fabs((static_cast<float>(py) + 0.5f) - cy) - hy;
+            uint32_t *row = bits_ + py * w_;
+            for (int px = x0; px < x1; ++px) {
+                float dx = std::fabs((static_cast<float>(px) + 0.5f) - cx) - hx;
+                float dist = (dx <= 0.0f && dy <= 0.0f)
+                                 ? (std::max(dx, dy) - rad)
+                                 : (std::sqrt(std::max(dx, 0.0f) * std::max(dx, 0.0f) +
+                                              std::max(dy, 0.0f) * std::max(dy, 0.0f)) - rad);
+                float cov = std::clamp(0.5f - (std::fabs(dist) - halfT), 0.0f, 1.0f);
+                if (cov <= 0.0f) continue;
+                uint32_t ea = static_cast<uint32_t>(static_cast<float>(a) * cov + 0.5f);
+                if (ea > 0) blend_pixel(row[px], r, g, b, ea);
+            }
+        }
+    }
+
+    void fill_circle(float cx, float cy, float rad, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        if (!bits_ || a == 0 || rad <= 0.0f) return;
+        int x0 = std::max(0, static_cast<int>(std::floor(cx - rad - 1.5f)));
+        int y0 = std::max(0, static_cast<int>(std::floor(cy - rad - 1.5f)));
+        int x1 = std::min(w_, static_cast<int>(std::ceil(cx + rad + 1.5f)));
+        int y1 = std::min(h_, static_cast<int>(std::ceil(cy + rad + 1.5f)));
+        for (int py = y0; py < y1; ++py) {
+            float dy = (static_cast<float>(py) + 0.5f) - cy;
+            uint32_t *row = bits_ + py * w_;
+            for (int px = x0; px < x1; ++px) {
+                float dx = (static_cast<float>(px) + 0.5f) - cx;
+                float dist = std::sqrt(dx * dx + dy * dy) - rad;
+                float cov = std::clamp(0.5f - dist, 0.0f, 1.0f);
+                if (cov <= 0.0f) continue;
+                uint32_t ea = static_cast<uint32_t>(static_cast<float>(a) * cov + 0.5f);
+                if (ea > 0) blend_pixel(row[px], r, g, b, ea);
+            }
+        }
+    }
+
+    void draw_segment(float ax, float ay, float bx, float by, float thickness,
+                      uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        if (!bits_ || a == 0 || thickness <= 0.0f) return;
+        float halfT = 0.5f * thickness;
+        int pad = static_cast<int>(std::ceil(halfT)) + 2;
+        int x0 = std::max(0, static_cast<int>(std::floor(std::min(ax, bx))) - pad);
+        int y0 = std::max(0, static_cast<int>(std::floor(std::min(ay, by))) - pad);
+        int x1 = std::min(w_, static_cast<int>(std::ceil(std::max(ax, bx))) + pad);
+        int y1 = std::min(h_, static_cast<int>(std::ceil(std::max(ay, by))) + pad);
+        float vx = bx - ax;
+        float vy = by - ay;
+        float len2 = vx * vx + vy * vy;
+        for (int py = y0; py < y1; ++py) {
+            float ppy = static_cast<float>(py) + 0.5f;
+            uint32_t *row = bits_ + py * w_;
+            for (int px = x0; px < x1; ++px) {
+                float ppx = static_cast<float>(px) + 0.5f;
+                float t = (len2 > 1e-4f)
+                              ? std::clamp(((ppx - ax) * vx + (ppy - ay) * vy) / len2, 0.0f, 1.0f)
+                              : 0.0f;
+                float dx = ppx - (ax + t * vx);
+                float dy = ppy - (ay + t * vy);
+                float dist = std::sqrt(dx * dx + dy * dy) - halfT;
+                float cov = std::clamp(0.5f - dist, 0.0f, 1.0f);
+                if (cov <= 0.0f) continue;
+                uint32_t ea = static_cast<uint32_t>(static_cast<float>(a) * cov + 0.5f);
+                if (ea > 0) blend_pixel(row[px], r, g, b, ea);
+            }
+        }
+    }
+
+    void draw_happy_eye(float cx, float cy, float rx, float ry, float thickness,
+                        uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        draw_segment(cx - rx, cy + ry * 0.45f, cx, cy - ry * 0.55f, thickness, r, g, b, a);
+        draw_segment(cx, cy - ry * 0.55f, cx + rx, cy + ry * 0.45f, thickness, r, g, b, a);
+    }
+
+    void draw_robot_icon(const RECT &rc, bool dark, bool active, bool hovered) {
+        float w = static_cast<float>(rc.right - rc.left);
+        float h = static_cast<float>(rc.bottom - rc.top);
+        if (w <= 4.0f || h <= 4.0f) return;
+        float s = std::min(w, h);
+        float cx = 0.5f * static_cast<float>(rc.left + rc.right);
+        float cy = 0.5f * static_cast<float>(rc.top + rc.bottom);
+
+        // 主體色與面罩色（idle / hover / active 三態）
+        uint8_t bodyR = active ? (dark ? 96 : 37) : (hovered ? (dark ? 125 : 59) : (dark ? 148 : 100));
+        uint8_t bodyG = active ? (dark ? 165 : 99) : (hovered ? (dark ? 186 : 130) : (dark ? 163 : 116));
+        uint8_t bodyB = active ? (dark ? 250 : 235) : (hovered ? (dark ? 252 : 246) : (dark ? 184 : 139));
+
+        uint8_t visorR = active ? 17 : (dark ? 28 : 30);
+        uint8_t visorG = active ? 24 : (dark ? 35 : 41);
+        uint8_t visorB = active ? 39 : (dark ? 48 : 59);
+
+        uint8_t eyeR = (active || hovered) ? 103 : (dark ? 226 : 241);
+        uint8_t eyeG = (active || hovered) ? 232 : (dark ? 232 : 245);
+        uint8_t eyeB = (active || hovered) ? 249 : (dark ? 240 : 249);
+
+        // 天線＋發光頂珠
+        float antTopY = cy - s * 0.39f;
+        float headTopY = cy - s * 0.16f;
+        draw_segment(cx, antTopY + s * 0.05f, cx, headTopY + s * 0.02f, std::max(1.2f, s * 0.07f),
+                     bodyR, bodyG, bodyB, 255);
+        if (active || hovered) {
+            fill_circle(cx, antTopY + s * 0.02f, s * 0.13f, 56, 189, 248, active ? 90 : 55);
+        }
+        fill_circle(cx, antTopY + s * 0.02f, std::max(1.4f, s * 0.08f),
+                    (active || hovered) ? 56 : bodyR,
+                    (active || hovered) ? 189 : bodyG,
+                    (active || hovered) ? 248 : bodyB, 255);
+
+        // 左右小耳
+        RECT earL{ static_cast<LONG>(std::lround(cx - s * 0.42f)), static_cast<LONG>(std::lround(cy + s * 0.01f)),
+                   static_cast<LONG>(std::lround(cx - s * 0.28f)), static_cast<LONG>(std::lround(cy + s * 0.22f)) };
+        RECT earR{ static_cast<LONG>(std::lround(cx + s * 0.28f)), static_cast<LONG>(std::lround(cy + s * 0.01f)),
+                   static_cast<LONG>(std::lround(cx + s * 0.42f)), static_cast<LONG>(std::lround(cy + s * 0.22f)) };
+        fill_round_rect(earL, s * 0.07f, bodyR, bodyG, bodyB, 235);
+        fill_round_rect(earR, s * 0.07f, bodyR, bodyG, bodyB, 235);
+
+        // 圓角頭部
+        RECT head{ static_cast<LONG>(std::lround(cx - s * 0.34f)), static_cast<LONG>(std::lround(headTopY)),
+                   static_cast<LONG>(std::lround(cx + s * 0.34f)), static_cast<LONG>(std::lround(cy + s * 0.36f)) };
+        fill_round_rect(head, s * 0.19f, bodyR, bodyG, bodyB, 255);
+
+        // 弧形暗色面罩螢幕
+        RECT visor{ static_cast<LONG>(std::lround(cx - s * 0.25f)), static_cast<LONG>(std::lround(cy - s * 0.04f)),
+                    static_cast<LONG>(std::lround(cx + s * 0.25f)), static_cast<LONG>(std::lround(cy + s * 0.25f)) };
+        fill_round_rect(visor, s * 0.11f, visorR, visorG, visorB, 255);
+
+        // 表情雙眼（idle 圓眼 / hover・active 微笑弧眼）
+        float eyeY = cy + s * 0.105f;
+        float eyeDx = s * 0.115f;
+        if (active || hovered) {
+            float eth = std::max(1.2f, s * 0.068f);
+            draw_happy_eye(cx - eyeDx, eyeY, s * 0.068f, s * 0.065f, eth, eyeR, eyeG, eyeB, 255);
+            draw_happy_eye(cx + eyeDx, eyeY, s * 0.068f, s * 0.065f, eth, eyeR, eyeG, eyeB, 255);
+        } else {
+            float er = std::max(1.25f, s * 0.062f);
+            fill_circle(cx - eyeDx, eyeY, er, eyeR, eyeG, eyeB, 255);
+            fill_circle(cx + eyeDx, eyeY, er, eyeR, eyeG, eyeB, 255);
+        }
+    }
+
+    void draw_gear_icon(const RECT &rc, bool dark, bool hovered) {
+        float w = static_cast<float>(rc.right - rc.left);
+        float h = static_cast<float>(rc.bottom - rc.top);
+        if (w <= 4.0f || h <= 4.0f) return;
+        float s = std::min(w, h);
+        float cx = 0.5f * static_cast<float>(rc.left + rc.right);
+        float cy = 0.5f * static_cast<float>(rc.top + rc.bottom);
+        uint8_t cr = hovered ? (dark ? 226 : 37) : (dark ? 148 : 115);
+        uint8_t cg = hovered ? (dark ? 232 : 99) : (dark ? 163 : 128);
+        uint8_t cb = hovered ? (dark ? 240 : 235) : (dark ? 184 : 145);
+
+        float rInner = s * 0.21f;
+        float rOuter = s * 0.34f;
+        float toothW = std::max(1.4f, s * 0.115f);
+        for (int i = 0; i < 8; ++i) {
+            float ang = static_cast<float>(i) * 0.78539816f;
+            float ca = std::cos(ang), sa = std::sin(ang);
+            draw_segment(cx + ca * rInner, cy + sa * rInner,
+                         cx + ca * rOuter, cy + sa * rOuter, toothW, cr, cg, cb, 255);
+        }
+        RECT ring{ static_cast<LONG>(std::lround(cx - s * 0.25f)), static_cast<LONG>(std::lround(cy - s * 0.25f)),
+                   static_cast<LONG>(std::lround(cx + s * 0.25f)), static_cast<LONG>(std::lround(cy + s * 0.25f)) };
+        stroke_round_rect(ring, s * 0.25f, std::max(1.6f, s * 0.115f), cr, cg, cb, 255);
+    }
+
     HDC dc() const { return dc_; }
     int width() const { return w_; }
     int height() const { return h_; }
@@ -552,11 +744,192 @@ private:
     ArgbCanvas canvas_;
 };
 
+static const wchar_t *kBubbleTipClassName = L"CedryuTypeBubbleTipWnd";
+std::atomic<bool> g_bubbleTipClassRegistered{false};
+
+// 輕量圓角浮動泡泡（用於 Hover Tooltip 與動作結果 Toast，免動 ModeToastWindow）
+class MiniBubbleWindow {
+public:
+    ~MiniBubbleWindow() { destroy(); }
+
+    static void unregister_class() {
+        if (g_bubbleTipClassRegistered.exchange(false)) {
+            UnregisterClassW(kBubbleTipClassName, g_hInst);
+        }
+    }
+
+    void show(const RECT &anchorScreen, const std::wstring &text, bool dark,
+              bool accent, UINT durationMs, bool preferAbove) {
+        if (text.empty() || !ensure_window()) return;
+        text_ = text;
+        dark_ = dark;
+        accent_ = accent;
+        if (!theme_init_ || applied_dark_ != dark_) {
+            applied_dark_ = dark_;
+            backdrop_ = DwmHelper::instance().apply_win11_acrylic(hwnd_, dark_);
+            theme_init_ = true;
+        }
+        ensure_font();
+
+        HDC hdc = GetDC(hwnd_);
+        SIZE sz{};
+        HFONT old = static_cast<HFONT>(SelectObject(hdc, font_));
+        GetTextExtentPoint32W(hdc, text_.c_str(), static_cast<int>(text_.size()), &sz);
+        SelectObject(hdc, old);
+        ReleaseDC(hwnd_, hdc);
+
+        int w = sz.cx + scale(20);
+        int h = std::max(scale(26), sz.cy + scale(10));
+        int ax = (anchorScreen.left + anchorScreen.right) / 2;
+        int x = ax - w / 2;
+        int y = preferAbove ? (anchorScreen.top - h - scale(6)) : (anchorScreen.bottom + scale(6));
+
+        POINT pt{ ax, anchorScreen.top };
+        HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            if (x + w > mi.rcWork.right - scale(4)) x = mi.rcWork.right - w - scale(4);
+            if (x < mi.rcWork.left + scale(4)) x = mi.rcWork.left + scale(4);
+            if (preferAbove && y < mi.rcWork.top + scale(4)) y = anchorScreen.bottom + scale(6);
+            if (!preferAbove && y + h > mi.rcWork.bottom - scale(4)) y = anchorScreen.top - h - scale(6);
+            if (y < mi.rcWork.top + scale(4)) y = mi.rcWork.top + scale(4);
+        }
+
+        KillTimer(hwnd_, 1);
+        SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (durationMs > 0) {
+            SetTimer(hwnd_, 1, durationMs, nullptr);
+        }
+    }
+
+    void hide() {
+        if (hwnd_) {
+            KillTimer(hwnd_, 1);
+            if (IsWindowVisible(hwnd_)) ShowWindow(hwnd_, SW_HIDE);
+        }
+    }
+
+    void destroy() {
+        if (hwnd_) {
+            KillTimer(hwnd_, 1);
+            DestroyWindow(hwnd_);
+            hwnd_ = nullptr;
+        }
+        if (font_) { DeleteObject(font_); font_ = nullptr; }
+        canvas_.reset();
+        theme_init_ = false;
+    }
+
+private:
+    static bool ensure_class() {
+        if (g_bubbleTipClassRegistered.load()) return true;
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_DROPSHADOW;
+        wc.lpfnWndProc = wnd_proc;
+        wc.hInstance = g_hInst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kBubbleTipClassName;
+        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+        g_bubbleTipClassRegistered.store(true);
+        return true;
+    }
+
+    bool ensure_window() {
+        if (hwnd_) return true;
+        if (!ensure_class()) return false;
+        hwnd_ = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            kBubbleTipClassName, L"", WS_POPUP,
+            0, 0, 100, 28, nullptr, nullptr, g_hInst, this);
+        if (hwnd_) dpi_ = get_window_dpi_safe(hwnd_);
+        return hwnd_ != nullptr;
+    }
+
+    void ensure_font() {
+        UINT curDpi = get_window_dpi_safe(hwnd_);
+        if (font_ && curDpi == dpi_) return;
+        dpi_ = curDpi;
+        if (font_) DeleteObject(font_);
+        int h = -MulDiv(9, static_cast<int>(dpi_), 96);
+        font_ = CreateFontW(h, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
+    }
+
+    int scale(int px) const { return MulDiv(px, static_cast<int>(dpi_), 96); }
+
+    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_NCCREATE) {
+            auto *cs = reinterpret_cast<CREATESTRUCTW *>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return TRUE;
+        }
+        auto *self = reinterpret_cast<MiniBubbleWindow *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
+        switch (msg) {
+            case WM_MOUSEACTIVATE:
+                return MA_NOACTIVATE;
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_TIMER:
+                self->hide();
+                return 0;
+            case WM_PAINT: {
+                PAINTSTRUCT ps{};
+                HDC hdc = BeginPaint(hwnd, &ps);
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                int w = rc.right - rc.left;
+                int h = rc.bottom - rc.top;
+                if (self->canvas_.ensure(w, h)) {
+                    uint8_t a = self->backdrop_ ? (self->dark_ ? 215 : 228) : 255;
+                    if (self->dark_) self->canvas_.clear(22, 27, 36, a);
+                    else self->canvas_.clear(255, 255, 255, a);
+                    if (self->accent_) {
+                        if (self->dark_) self->canvas_.stroke_border_1px(59, 130, 246, 175);
+                        else self->canvas_.stroke_border_1px(37, 99, 235, 130);
+                    } else if (!self->backdrop_) {
+                        if (self->dark_) self->canvas_.stroke_border_1px(64, 72, 88, 255);
+                        else self->canvas_.stroke_border_1px(203, 213, 225, 255);
+                    }
+                    self->canvas_.draw_text(
+                        self->font_, self->text_, rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        self->accent_ ? (self->dark_ ? 147 : 29) : (self->dark_ ? 236 : 30),
+                        self->accent_ ? (self->dark_ ? 197 : 78) : (self->dark_ ? 240 : 41),
+                        self->accent_ ? (self->dark_ ? 253 : 216) : (self->dark_ ? 246 : 59));
+                    BitBlt(hdc, 0, 0, w, h, self->canvas_.dc(), 0, 0, SRCCOPY);
+                }
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            default:
+                return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+    }
+
+    HWND hwnd_ = nullptr;
+    HFONT font_ = nullptr;
+    UINT dpi_ = 96;
+    std::wstring text_;
+    bool dark_ = false;
+    bool accent_ = false;
+    bool applied_dark_ = false;
+    bool backdrop_ = false;
+    bool theme_init_ = false;
+    ArgbCanvas canvas_;
+};
+
 class ICandidateClickHandler {
 public:
     virtual ~ICandidateClickHandler() = default;
     virtual void on_candidate_clicked(size_t index) = 0;
     virtual void on_open_settings() = 0;
+    virtual void on_toggle_assistant() = 0;
+    virtual void on_select_assistant_tab(int tab_index) = 0;
 };
 
 class CandidateWindow {
@@ -565,6 +938,7 @@ public:
     ~CandidateWindow() { destroy(); }
 
     static void unregister_class() {
+        MiniBubbleWindow::unregister_class();
         if (g_candClassRegistered.exchange(false)) {
             UnregisterClassW(kCandClassName, g_hInst);
         }
@@ -577,7 +951,20 @@ public:
         theme_mode_ = theme_mode;
     }
 
-    void show(const RECT &anchor, const std::vector<cedryu::win::CandidateItem> &items, int32_t cursor) {
+    void show_result_toast(const std::wstring &msg, bool accent = true) {
+        bool wantDark = cedryu::win::resolve_dark_mode(theme_mode_);
+        RECT ref = last_anchor_;
+        if (ref.right <= ref.left && ref.bottom <= ref.top) {
+            POINT pt{};
+            if (!GetCursorPos(&pt)) { pt.x = 240; pt.y = 240; }
+            ref = RECT{ pt.x, pt.y, pt.x + 2, pt.y + 18 };
+        }
+        result_toast_.show(ref, msg, wantDark, accent, 1650, false);
+    }
+
+    void show(const RECT &anchor, const std::vector<cedryu::win::CandidateItem> &items,
+              int32_t cursor, const std::wstring &preedit = {}) {
+        last_anchor_ = anchor;
         if (items.empty()) {
             hide();
             return;
@@ -591,33 +978,148 @@ public:
             theme_initialized_ = true;
         }
 
+        // 解析是否為「Cedryu 小助理」氣泡卡片模式與目前分頁
+        assistant_mode_ = (preedit.find(L"Cedryu 小助理") != std::wstring::npos);
+        assistant_tab_ = 0;
+        symbol_subcat_.clear();
+        if (assistant_mode_) {
+            if (preedit.find(L"［工具］") != std::wstring::npos) {
+                assistant_tab_ = 1;
+            } else if (preedit.find(L"［快捷詞］") != std::wstring::npos) {
+                assistant_tab_ = 2;
+            } else if (auto pos = preedit.find(L"［符號·"); pos != std::wstring::npos) {
+                assistant_tab_ = 3;
+                size_t start = pos + 4;
+                size_t end = preedit.find(L'］', start);
+                if (end != std::wstring::npos && end > start) {
+                    symbol_subcat_ = preedit.substr(start, end - start);
+                }
+            }
+        }
+
         items_ = items;
+        item_tags_.assign(items_.size(), L"");
+        item_previews_.assign(items_.size(), L"");
+        for (size_t i = 0; i < items_.size(); ++i) {
+            if (assistant_mode_) {
+                size_t sep = items_[i].comment.find(L'｜');
+                if (sep != std::wstring::npos) {
+                    item_tags_[i] = items_[i].comment.substr(0, sep);
+                    item_previews_[i] = items_[i].comment.substr(sep + 1);
+                } else {
+                    item_tags_[i] = items_[i].comment;
+                }
+            } else {
+                item_tags_[i] = items_[i].comment;
+            }
+        }
+
         cursor_ = std::max(0, std::min(static_cast<int>(cursor), static_cast<int>(items_.size()) - 1));
         if (hover_idx_ >= static_cast<int>(items_.size())) hover_idx_ = -1;
         ensure_fonts();
 
         HDC hdc = GetDC(hwnd_);
-        int outerPadX = scale(8);
-        int outerPadY = scale(7);
-        int gearSize = scale(22);
-
+        int outerPadX = scale(10);
+        int outerPadY = scale(8);
+        int btnSize = scale(24);
+        int btnGap = scale(4);
+        int iconAreaW = btnSize * 2 + btnGap;
         item_rects_.assign(items_.size(), RECT{});
+        for (int t = 0; t < 4; ++t) tab_rects_[t] = RECT{};
+
         int w = 0;
         int h = 0;
 
-        if (vertical_) {
-            int maxContentW = scale(176);
+        if (assistant_mode_) {
+            static const wchar_t *kTabLabels[4] = { L"常用", L"工具", L"快捷詞", L"符號" };
+            int headerH = scale(38);
+            int tabBarH = scale(32);
+            int footerH = scale(26);
+
+            if (assistant_tab_ == 3) {
+                // 符號分頁：俐落 3×3 鍵帽方格
+                w = scale(352);
+                int gridPadX = outerPadX;
+                int gridTop = headerH + tabBarH + scale(8);
+                int gap = scale(6);
+                int cols = 3;
+                int tileW = (w - gridPadX * 2 - gap * (cols - 1)) / cols;
+                int tileH = scale(46);
+                int rows = std::max(1, (static_cast<int>(items_.size()) + cols - 1) / cols);
+                for (size_t i = 0; i < items_.size(); ++i) {
+                    int r = static_cast<int>(i) / cols;
+                    int c = static_cast<int>(i) % cols;
+                    int lx = gridPadX + c * (tileW + gap);
+                    int ty = gridTop + r * (tileH + gap);
+                    item_rects_[i] = RECT{ lx, ty, lx + tileW, ty + tileH };
+                }
+                h = gridTop + rows * tileH + (rows - 1) * gap + scale(10) + footerH;
+            } else {
+                // 雙欄清單：動作名稱＋分類色標｜右側即時預覽
+                int maxRowW = scale(376);
+                int rowH = scale(34);
+                int rowGap = scale(3);
+
+                for (size_t i = 0; i < items_.size(); ++i) {
+                    SIZE szLbl{}, szTag{}, szPrev{};
+                    HFONT old = static_cast<HFONT>(SelectObject(hdc, font_));
+                    GetTextExtentPoint32W(hdc, items_[i].text.c_str(),
+                                          static_cast<int>(items_[i].text.size()), &szLbl);
+                    SelectObject(hdc, small_font_);
+                    if (!item_tags_[i].empty()) {
+                        GetTextExtentPoint32W(hdc, item_tags_[i].c_str(),
+                                              static_cast<int>(item_tags_[i].size()), &szTag);
+                    }
+                    if (!item_previews_[i].empty()) {
+                        GetTextExtentPoint32W(hdc, item_previews_[i].c_str(),
+                                              static_cast<int>(item_previews_[i].size()), &szPrev);
+                    }
+                    SelectObject(hdc, old);
+                    int tagW = item_tags_[i].empty() ? 0 : (szTag.cx + scale(14) + scale(8));
+                    int prevW = item_previews_[i].empty() ? 0 : (szPrev.cx + scale(16));
+                    int rw = outerPadX * 2 + scale(32) + tagW + szLbl.cx + prevW + scale(18);
+                    if (rw > maxRowW) maxRowW = rw;
+                }
+                w = std::clamp(maxRowW, scale(388), scale(492));
+                int listTop = headerH + tabBarH + scale(7);
+                for (size_t i = 0; i < items_.size(); ++i) {
+                    int ty = listTop + static_cast<int>(i) * (rowH + rowGap);
+                    item_rects_[i] = RECT{ outerPadX, ty, w - outerPadX, ty + rowH };
+                }
+                h = listTop + static_cast<int>(items_.size()) * rowH +
+                    std::max(0, static_cast<int>(items_.size()) - 1) * rowGap + scale(8) + footerH;
+            }
+
+            // 標題列按鈕與 4 個分頁膠囊
+            header_h_ = headerH;
+            tab_bar_bottom_ = headerH + tabBarH;
+            footer_top_ = h - footerH;
+
+            gear_rect_ = RECT{ w - outerPadX - btnSize, (headerH - btnSize) / 2,
+                               w - outerPadX, (headerH + btnSize) / 2 };
+            bot_rect_ = RECT{ gear_rect_.left - btnGap - btnSize, gear_rect_.top,
+                              gear_rect_.left - btnGap, gear_rect_.bottom };
+
+            int tabGap = scale(6);
+            int tabW = (w - outerPadX * 2 - tabGap * 3) / 4;
+            int tabTop = headerH + scale(2);
+            int tabBot = tab_bar_bottom_ - scale(5);
+            for (int t = 0; t < 4; ++t) {
+                (void)kTabLabels[t];
+                int lx = outerPadX + t * (tabW + tabGap);
+                tab_rects_[t] = RECT{ lx, tabTop, lx + tabW, tabBot };
+            }
+        } else if (vertical_) {
+            int maxContentW = scale(206);
             int rowH = scale(32);
             int gapCol = scale(16);
 
             for (size_t i = 0; i < items_.size(); ++i) {
-                std::wstring idxStr = std::to_wstring(i + 1);
-                SIZE szIdx{}, szTxt{}, szCmt{};
+                SIZE szTxt{}, szCmt{};
                 HFONT old = static_cast<HFONT>(SelectObject(hdc, small_font_));
-                GetTextExtentPoint32W(hdc, idxStr.c_str(), static_cast<int>(idxStr.size()), &szIdx);
-                if (!items_[i].comment.empty()) {
-                    GetTextExtentPoint32W(hdc, items_[i].comment.c_str(),
-                                          static_cast<int>(items_[i].comment.size()), &szCmt);
+                if (!item_tags_[i].empty()) {
+                    GetTextExtentPoint32W(hdc, item_tags_[i].c_str(),
+                                          static_cast<int>(item_tags_[i].size()), &szCmt);
                 }
                 SelectObject(hdc, font_);
                 GetTextExtentPoint32W(hdc, items_[i].text.c_str(),
@@ -625,10 +1127,8 @@ public:
                 SelectObject(hdc, old);
 
                 int rowW = scale(28) + szTxt.cx + scale(14);
-                if (!items_[i].comment.empty()) {
-                    rowW += gapCol + szCmt.cx + scale(14);
-                }
-                if (i == 0) rowW += gearSize + scale(4);
+                if (!item_tags_[i].empty()) rowW += gapCol + szCmt.cx + scale(14);
+                if (i == 0) rowW += iconAreaW + scale(8);
                 if (szTxt.cy + scale(12) > rowH) rowH = szTxt.cy + scale(12);
                 if (rowW > maxContentW) maxContentW = rowW;
             }
@@ -640,13 +1140,14 @@ public:
 
             for (size_t i = 0; i < items_.size(); ++i) {
                 int top = outerPadY + static_cast<int>(i) * (rowH + rowGap);
-                int rightEdge = w - outerPadX - (i == 0 ? (gearSize + scale(4)) : 0);
+                int rightEdge = w - outerPadX - (i == 0 ? (iconAreaW + scale(6)) : 0);
                 item_rects_[i] = RECT{ outerPadX, top, rightEdge, top + rowH };
             }
-            gear_rect_ = RECT{ w - outerPadX - gearSize, outerPadY + (rowH - gearSize) / 2,
-                               w - outerPadX, outerPadY + (rowH + gearSize) / 2 };
+            gear_rect_ = RECT{ w - outerPadX - btnSize, outerPadY + (rowH - btnSize) / 2,
+                               w - outerPadX, outerPadY + (rowH + btnSize) / 2 };
+            bot_rect_ = RECT{ gear_rect_.left - btnGap - btnSize, gear_rect_.top,
+                              gear_rect_.left - btnGap, gear_rect_.bottom };
         } else {
-            // 橫式排列（超長時自動換行）
             int chipH = scale(32);
             int chipGapX = scale(4);
             int chipGapY = scale(4);
@@ -660,9 +1161,9 @@ public:
                 SIZE szIdx{}, szTxt{}, szCmt{};
                 HFONT old = static_cast<HFONT>(SelectObject(hdc, small_font_));
                 GetTextExtentPoint32W(hdc, idxStr.c_str(), static_cast<int>(idxStr.size()), &szIdx);
-                if (!items_[i].comment.empty()) {
-                    GetTextExtentPoint32W(hdc, items_[i].comment.c_str(),
-                                          static_cast<int>(items_[i].comment.size()), &szCmt);
+                if (!item_tags_[i].empty()) {
+                    GetTextExtentPoint32W(hdc, item_tags_[i].c_str(),
+                                          static_cast<int>(item_tags_[i].size()), &szCmt);
                 }
                 SelectObject(hdc, font_);
                 GetTextExtentPoint32W(hdc, items_[i].text.c_str(),
@@ -671,7 +1172,7 @@ public:
 
                 if (szTxt.cy + scale(12) > chipH) chipH = szTxt.cy + scale(12);
                 int chipW = scale(12) + szIdx.cx + scale(6) + szTxt.cx + scale(12);
-                if (!items_[i].comment.empty()) chipW += scale(6) + szCmt.cx + scale(8);
+                if (!item_tags_[i].empty()) chipW += scale(6) + szCmt.cx + scale(8);
 
                 if (i > 0 && curX + chipW + outerPadX > maxBarW) {
                     curX = outerPadX;
@@ -682,18 +1183,18 @@ public:
                 if (curX > maxLineRight) maxLineRight = curX;
             }
 
-            int gearX = maxLineRight + scale(2);
-            w = gearX + gearSize + outerPadX;
+            w = maxLineRight + scale(4) + iconAreaW + outerPadX;
             h = curY + chipH + outerPadY;
-            gear_rect_ = RECT{ w - outerPadX - gearSize, outerPadY + (chipH - gearSize) / 2,
-                               w - outerPadX, outerPadY + (chipH + gearSize) / 2 };
+            gear_rect_ = RECT{ w - outerPadX - btnSize, outerPadY + (chipH - btnSize) / 2,
+                               w - outerPadX, outerPadY + (chipH + btnSize) / 2 };
+            bot_rect_ = RECT{ gear_rect_.left - btnGap - btnSize, gear_rect_.top,
+                              gear_rect_.left - btnGap, gear_rect_.bottom };
         }
 
         ReleaseDC(hwnd_, hdc);
 
         int x = anchor.left;
         int y = anchor.bottom + scale(6);
-
         POINT pt{ anchor.left, anchor.bottom };
         HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{};
@@ -713,16 +1214,24 @@ public:
     }
 
     void hide() {
+        hover_tip_.hide();
         if (hwnd_ && IsWindowVisible(hwnd_)) {
             ShowWindow(hwnd_, SW_HIDE);
         }
         items_.clear();
+        item_tags_.clear();
+        item_previews_.clear();
         item_rects_.clear();
         hover_idx_ = -1;
+        hover_tab_ = -1;
         hover_gear_ = false;
+        hover_bot_ = false;
+        assistant_mode_ = false;
     }
 
     void destroy() {
+        hover_tip_.destroy();
+        result_toast_.destroy();
         if (hwnd_) {
             DestroyWindow(hwnd_);
             hwnd_ = nullptr;
@@ -730,6 +1239,7 @@ public:
         if (font_) { DeleteObject(font_); font_ = nullptr; }
         if (bold_font_) { DeleteObject(bold_font_); bold_font_ = nullptr; }
         if (small_font_) { DeleteObject(small_font_); small_font_ = nullptr; }
+        if (sym_font_) { DeleteObject(sym_font_); sym_font_ = nullptr; }
         canvas_.reset();
         theme_initialized_ = false;
     }
@@ -757,11 +1267,8 @@ private:
         if (!ensure_class()) return false;
         hwnd_ = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            kCandClassName,
-            L"",
-            WS_POPUP,
-            0, 0, 120, 120,
-            nullptr, nullptr, g_hInst, this);
+            kCandClassName, L"", WS_POPUP,
+            0, 0, 120, 120, nullptr, nullptr, g_hInst, this);
         if (hwnd_) {
             dpi_ = get_window_dpi_safe(hwnd_);
             theme_initialized_ = false;
@@ -771,37 +1278,87 @@ private:
 
     void ensure_fonts() {
         UINT curDpi = get_window_dpi_safe(hwnd_);
-        if (font_ && bold_font_ && small_font_ && curDpi == dpi_) return;
+        if (font_ && bold_font_ && small_font_ && sym_font_ && curDpi == dpi_) return;
         dpi_ = curDpi;
         if (font_) DeleteObject(font_);
         if (bold_font_) DeleteObject(bold_font_);
         if (small_font_) DeleteObject(small_font_);
+        if (sym_font_) DeleteObject(sym_font_);
 
         int mainH = -MulDiv(11, static_cast<int>(dpi_), 96);
         int smallH = -MulDiv(9, static_cast<int>(dpi_), 96);
+        int symH = -MulDiv(16, static_cast<int>(dpi_), 96);
         font_ = CreateFontW(mainH, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
-                            L"Microsoft JhengHei UI");
+                            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
         bold_font_ = CreateFontW(mainH, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
-                                 L"Microsoft JhengHei UI");
+                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
         small_font_ = CreateFontW(smallH, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
-                                  L"Segoe UI");
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
+        sym_font_ = CreateFontW(symH, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
     }
 
-    int scale(int px) const {
-        return MulDiv(px, static_cast<int>(dpi_), 96);
-    }
+    int scale(int px) const { return MulDiv(px, static_cast<int>(dpi_), 96); }
 
     int hit_test_item(POINT pt) const {
         for (size_t i = 0; i < item_rects_.size(); ++i) {
             if (PtInRect(&item_rects_[i], pt)) return static_cast<int>(i);
         }
         return -1;
+    }
+
+    int hit_test_tab(POINT pt) const {
+        if (!assistant_mode_) return -1;
+        for (int t = 0; t < 4; ++t) {
+            if (PtInRect(&tab_rects_[t], pt)) return t;
+        }
+        return -1;
+    }
+
+    RECT screen_rect_of(const RECT &clientRc) const {
+        POINT p1{ clientRc.left, clientRc.top };
+        POINT p2{ clientRc.right, clientRc.bottom };
+        ClientToScreen(hwnd_, &p1);
+        ClientToScreen(hwnd_, &p2);
+        return RECT{ p1.x, p1.y, p2.x, p2.y };
+    }
+
+    void update_hover_tooltip() {
+        if (hover_bot_) {
+            hover_tip_.show(screen_rect_of(bot_rect_),
+                            assistant_mode_ ? L"關閉小助理" : L"小助理 (Ctrl+/)",
+                            dark_, assistant_mode_, 0, true);
+        } else if (hover_gear_) {
+            hover_tip_.show(screen_rect_of(gear_rect_), L"開啟設定", dark_, false, 0, true);
+        } else {
+            hover_tip_.hide();
+        }
+    }
+
+    static void tag_colors(const std::wstring &tag, bool dark,
+                           uint8_t &br, uint8_t &bg, uint8_t &bb, uint8_t &ba,
+                           uint8_t &tr, uint8_t &tg, uint8_t &tb) {
+        if (tag == L"剪貼簿") {
+            br = 16; bg = 185; bb = 129; ba = dark ? 52 : 34;
+            tr = dark ? 110 : 4; tg = dark ? 231 : 120; tb = dark ? 183 : 87;
+        } else if (tag == L"產生") {
+            br = 168; bg = 85; bb = 247; ba = dark ? 56 : 30;
+            tr = dark ? 216 : 109; tg = dark ? 180 : 40; tb = dark ? 254 : 217;
+        } else if (tag == L"教學" || tag == L"設定" || tag == L"開啟資料夾") {
+            br = 245; bg = 158; bb = 11; ba = dark ? 52 : 36;
+            tr = dark ? 252 : 180; tg = dark ? 211 : 83; tb = dark ? 77 : 9;
+        } else if (tag == L"ISO" || tag == L"日期" || tag == L"時間" ||
+                   tag == L"+1天" || tag == L"+3天" || tag == L"週一" || tag == L"問候") {
+            br = 59; bg = 130; bb = 246; ba = dark ? 56 : 30;
+            tr = dark ? 147 : 29; tg = dark ? 197 : 78; tb = dark ? 253 : 216;
+        } else {
+            br = dark ? 255 : 71; bg = dark ? 255 : 85; bb = dark ? 255 : 105; ba = dark ? 24 : 22;
+            tr = dark ? 190 : 71; tg = dark ? 202 : 85; tb = dark ? 220 : 105;
+        }
     }
 
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -828,26 +1385,45 @@ private:
                 }
                 POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
                 int idx = self->hit_test_item(pt);
+                int tab = self->hit_test_tab(pt);
                 bool gear = PtInRect(&self->gear_rect_, pt) != FALSE;
-                if (idx != self->hover_idx_ || gear != self->hover_gear_) {
+                bool bot = PtInRect(&self->bot_rect_, pt) != FALSE;
+                bool tipChanged = (gear != self->hover_gear_ || bot != self->hover_bot_);
+                if (idx != self->hover_idx_ || tab != self->hover_tab_ || tipChanged) {
                     self->hover_idx_ = idx;
+                    self->hover_tab_ = tab;
                     self->hover_gear_ = gear;
+                    self->hover_bot_ = bot;
                     InvalidateRect(hwnd, nullptr, FALSE);
+                    if (tipChanged) self->update_hover_tooltip();
                 }
                 return 0;
             }
             case WM_MOUSELEAVE:
                 self->tracking_mouse_ = false;
-                if (self->hover_idx_ != -1 || self->hover_gear_) {
+                if (self->hover_idx_ != -1 || self->hover_tab_ != -1 || self->hover_gear_ || self->hover_bot_) {
                     self->hover_idx_ = -1;
+                    self->hover_tab_ = -1;
                     self->hover_gear_ = false;
+                    self->hover_bot_ = false;
+                    self->hover_tip_.hide();
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 return 0;
             case WM_LBUTTONDOWN: {
                 POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+                self->hover_tip_.hide();
+                if (PtInRect(&self->bot_rect_, pt)) {
+                    if (self->handler_) self->handler_->on_toggle_assistant();
+                    return 0;
+                }
                 if (PtInRect(&self->gear_rect_, pt)) {
                     if (self->handler_) self->handler_->on_open_settings();
+                    return 0;
+                }
+                int tab = self->hit_test_tab(pt);
+                if (tab >= 0 && self->handler_) {
+                    self->handler_->on_select_assistant_tab(tab);
                     return 0;
                 }
                 int idx = self->hit_test_item(pt);
@@ -856,16 +1432,215 @@ private:
                 }
                 return 0;
             }
-            case WM_RBUTTONUP: {
+            case WM_RBUTTONUP:
+                self->hover_tip_.hide();
                 if (self->handler_) self->handler_->on_open_settings();
                 return 0;
-            }
             case WM_PAINT:
                 self->on_paint(hwnd);
                 return 0;
             default:
                 return DefWindowProcW(hwnd, msg, wp, lp);
         }
+    }
+
+    void draw_header_icons() {
+        float btnR = static_cast<float>(scale(6));
+        if (assistant_mode_) {
+            canvas_.fill_round_rect(bot_rect_, btnR,
+                                    dark_ ? 59 : 37, dark_ ? 130 : 99, dark_ ? 246 : 235,
+                                    dark_ ? 92 : 38);
+            canvas_.stroke_round_rect(bot_rect_, btnR, 1.0f,
+                                      dark_ ? 96 : 37, dark_ ? 165 : 99, dark_ ? 250 : 235,
+                                      dark_ ? 170 : 120);
+        } else if (hover_bot_) {
+            if (dark_) canvas_.fill_round_rect(bot_rect_, btnR, 255, 255, 255, 34);
+            else canvas_.fill_round_rect(bot_rect_, btnR, 37, 99, 235, 26);
+        }
+        canvas_.draw_robot_icon(bot_rect_, dark_, assistant_mode_, hover_bot_);
+
+        if (hover_gear_) {
+            if (dark_) canvas_.fill_round_rect(gear_rect_, btnR, 255, 255, 255, 34);
+            else canvas_.fill_round_rect(gear_rect_, btnR, 15, 23, 42, 22);
+        }
+        canvas_.draw_gear_icon(gear_rect_, dark_, hover_gear_);
+    }
+
+    void paint_assistant(int w, int h) {
+        int padX = scale(10);
+        // 頂部標題列微底色
+        RECT hdrBg{ 0, 0, w, header_h_ };
+        canvas_.fill_round_rect(hdrBg, 0.0f,
+                                dark_ ? 255 : 37, dark_ ? 255 : 99, dark_ ? 255 : 235,
+                                dark_ ? 10 : 12);
+
+        // 左上角發光小機器人頭像 + 標題
+        int avS = scale(22);
+        RECT avRc{ padX, (header_h_ - avS) / 2, padX + avS, (header_h_ + avS) / 2 };
+        canvas_.draw_robot_icon(avRc, dark_, true, false);
+        std::wstring title = L"Cedryu 小助理";
+        if (assistant_tab_ == 3 && !symbol_subcat_.empty()) {
+            title += L" · " + symbol_subcat_;
+        }
+        RECT titleRc{ avRc.right + scale(7), 0, bot_rect_.left - scale(6), header_h_ };
+        canvas_.draw_text(bold_font_, title, titleRc,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                          dark_ ? 241 : 15, dark_ ? 245 : 23, dark_ ? 249 : 42);
+
+        draw_header_icons();
+
+        // 4 個可點擊分頁膠囊
+        static const wchar_t *kTabLabels[4] = { L"常用", L"工具", L"快捷詞", L"符號" };
+        for (int t = 0; t < 4; ++t) {
+            bool active = (t == assistant_tab_);
+            bool hov = (t == hover_tab_);
+            const RECT &tr = tab_rects_[t];
+            float r = static_cast<float>(scale(6));
+            if (active) {
+                canvas_.fill_round_rect(tr, r, dark_ ? 59 : 37, dark_ ? 130 : 99, dark_ ? 246 : 235,
+                                        dark_ ? 92 : 34);
+                canvas_.stroke_round_rect(tr, r, 1.0f, dark_ ? 96 : 37, dark_ ? 165 : 99, dark_ ? 250 : 235,
+                                          dark_ ? 170 : 110);
+            } else if (hov) {
+                canvas_.fill_round_rect(tr, r, dark_ ? 255 : 15, dark_ ? 255 : 23, dark_ ? 255 : 42,
+                                        dark_ ? 28 : 16);
+            } else {
+                canvas_.fill_round_rect(tr, r, dark_ ? 255 : 15, dark_ ? 255 : 23, dark_ ? 255 : 42,
+                                        dark_ ? 10 : 8);
+            }
+            canvas_.draw_text(active ? bold_font_ : small_font_, kTabLabels[t], tr,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                              active ? (dark_ ? 219 : 29) : (dark_ ? 190 : 71),
+                              active ? (dark_ ? 234 : 78) : (dark_ ? 202 : 85),
+                              active ? (dark_ ? 254 : 216) : (dark_ ? 220 : 105));
+        }
+
+        // 分隔線（分頁列下方）
+        canvas_.fill_hline(padX, w - padX, tab_bar_bottom_,
+                           dark_ ? 255 : 15, dark_ ? 255 : 23, dark_ ? 255 : 42,
+                           dark_ ? 28 : 22);
+
+        if (assistant_tab_ == 3) {
+            // 3×3 符號鍵帽網格
+            for (size_t i = 0; i < items_.size() && i < item_rects_.size(); ++i) {
+                const RECT &irc = item_rects_[i];
+                bool selected = (static_cast<int>(i) == cursor_);
+                bool hovered = (static_cast<int>(i) == hover_idx_);
+                float r = static_cast<float>(scale(7));
+                if (selected) {
+                    canvas_.fill_round_rect(irc, r, dark_ ? 59 : 37, dark_ ? 130 : 99, dark_ ? 246 : 235,
+                                            dark_ ? 86 : 36);
+                    canvas_.stroke_round_rect(irc, r, 1.2f, dark_ ? 96 : 37, dark_ ? 165 : 99, dark_ ? 250 : 235,
+                                              dark_ ? 200 : 140);
+                } else if (hovered) {
+                    canvas_.fill_round_rect(irc, r, dark_ ? 255 : 15, dark_ ? 255 : 23, dark_ ? 255 : 42,
+                                            dark_ ? 26 : 16);
+                } else {
+                    canvas_.fill_round_rect(irc, r, dark_ ? 255 : 15, dark_ ? 255 : 23, dark_ ? 255 : 42,
+                                            dark_ ? 10 : 8);
+                }
+                RECT idxRc{ irc.left + scale(6), irc.top + scale(2), irc.left + scale(20), irc.top + scale(18) };
+                canvas_.draw_text(small_font_, std::to_wstring(i + 1), idxRc,
+                                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                                  selected ? (dark_ ? 147 : 37) : (dark_ ? 138 : 118),
+                                  selected ? (dark_ ? 197 : 99) : (dark_ ? 150 : 128),
+                                  selected ? (dark_ ? 253 : 235) : (dark_ ? 168 : 144));
+                canvas_.draw_text(sym_font_, items_[i].text, irc,
+                                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                                  dark_ ? 248 : 15, dark_ ? 250 : 23, dark_ ? 252 : 42);
+            }
+        } else {
+            // 雙欄清單：鍵帽 + 彩色分類標籤 + 動作名稱 + 右側預覽
+            for (size_t i = 0; i < items_.size() && i < item_rects_.size(); ++i) {
+                const RECT &irc = item_rects_[i];
+                bool selected = (static_cast<int>(i) == cursor_);
+                bool hovered = (static_cast<int>(i) == hover_idx_);
+                float r = static_cast<float>(scale(6));
+                if (selected) {
+                    canvas_.fill_round_rect(irc, r, dark_ ? 59 : 37, dark_ ? 130 : 99, dark_ ? 246 : 235,
+                                            dark_ ? 76 : 34);
+                    RECT bar{ irc.left + scale(2), irc.top + scale(7), irc.left + scale(5), irc.bottom - scale(7) };
+                    canvas_.fill_round_rect(bar, static_cast<float>(scale(2)),
+                                            dark_ ? 96 : 37, dark_ ? 165 : 99, dark_ ? 250 : 235, 255);
+                } else if (hovered) {
+                    canvas_.fill_round_rect(irc, r, dark_ ? 255 : 15, dark_ ? 255 : 23, dark_ ? 255 : 42,
+                                            dark_ ? 24 : 15);
+                }
+
+                // 迷你鍵帽數字 1..9
+                int keyS = scale(18);
+                RECT keyRc{ irc.left + scale(10), (irc.top + irc.bottom - keyS) / 2,
+                            irc.left + scale(10) + keyS, (irc.top + irc.bottom + keyS) / 2 };
+                canvas_.fill_round_rect(keyRc, static_cast<float>(scale(4)),
+                                        selected ? (dark_ ? 59 : 37) : (dark_ ? 255 : 15),
+                                        selected ? (dark_ ? 130 : 99) : (dark_ ? 255 : 23),
+                                        selected ? (dark_ ? 246 : 235) : (dark_ ? 255 : 42),
+                                        selected ? (dark_ ? 120 : 48) : (dark_ ? 18 : 14));
+                canvas_.draw_text(small_font_, std::to_wstring(i + 1), keyRc,
+                                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                                  selected ? (dark_ ? 219 : 29) : (dark_ ? 156 : 100),
+                                  selected ? (dark_ ? 234 : 78) : (dark_ ? 168 : 116),
+                                  selected ? (dark_ ? 254 : 216) : (dark_ ? 186 : 139));
+
+                int leftX = keyRc.right + scale(8);
+                int rightLimit = irc.right - scale(10);
+
+                // 彩色分類徽章
+                if (!item_tags_[i].empty()) {
+                    SIZE szTag{};
+                    HFONT old = static_cast<HFONT>(SelectObject(canvas_.dc(), small_font_));
+                    GetTextExtentPoint32W(canvas_.dc(), item_tags_[i].c_str(),
+                                          static_cast<int>(item_tags_[i].size()), &szTag);
+                    SelectObject(canvas_.dc(), old);
+                    int bW = szTag.cx + scale(12);
+                    int bH = std::min(static_cast<int>(irc.bottom - irc.top) - scale(10), szTag.cy + scale(4));
+                    RECT bRc{ leftX, (irc.top + irc.bottom - bH) / 2,
+                              leftX + bW, (irc.top + irc.bottom + bH) / 2 };
+                    uint8_t br, bg, bb, ba, tr, tg, tb;
+                    tag_colors(item_tags_[i], dark_, br, bg, bb, ba, tr, tg, tb);
+                    canvas_.fill_round_rect(bRc, static_cast<float>(scale(4)), br, bg, bb, ba);
+                    canvas_.draw_text(small_font_, item_tags_[i], bRc,
+                                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, tr, tg, tb);
+                    leftX = bRc.right + scale(8);
+                }
+
+                // 右側淡字即時預覽
+                if (!item_previews_[i].empty()) {
+                    SIZE szPrev{};
+                    HFONT old = static_cast<HFONT>(SelectObject(canvas_.dc(), small_font_));
+                    GetTextExtentPoint32W(canvas_.dc(), item_previews_[i].c_str(),
+                                          static_cast<int>(item_previews_[i].size()), &szPrev);
+                    SelectObject(canvas_.dc(), old);
+                    int maxPrevW = std::max(scale(48), (irc.right - leftX) / 2 - scale(8));
+                    int pW = std::min(static_cast<int>(szPrev.cx) + scale(4), maxPrevW);
+                    RECT pRc{ rightLimit - pW, irc.top, rightLimit, irc.bottom };
+                    canvas_.draw_text(small_font_, item_previews_[i], pRc,
+                                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                                      dark_ ? 148 : 100, dark_ ? 163 : 116, dark_ ? 184 : 139);
+                    rightLimit = pRc.left - scale(8);
+                }
+
+                // 動作主標籤
+                RECT txtRc{ leftX, irc.top, std::max(leftX, rightLimit), irc.bottom };
+                canvas_.draw_text(selected ? bold_font_ : font_, items_[i].text, txtRc,
+                                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                                  dark_ ? (selected ? 255 : 232) : (selected ? 15 : 30),
+                                  dark_ ? (selected ? 255 : 236) : (selected ? 23 : 41),
+                                  dark_ ? (selected ? 255 : 244) : (selected ? 42 : 59));
+            }
+        }
+
+        // 底部操作提示列
+        canvas_.fill_hline(padX, w - padX, footer_top_,
+                           dark_ ? 255 : 15, dark_ ? 255 : 23, dark_ ? 255 : 42,
+                           dark_ ? 24 : 20);
+        std::wstring hint = (assistant_tab_ == 3)
+                                ? L"Tab 換符號類 · Space 快捷詞 · 1–9 選取 · Esc 返回"
+                                : L"Tab 換分頁 · 1–9 選取 · Esc 關閉並保留組字";
+        RECT fRc{ padX, footer_top_, w - padX, h };
+        canvas_.draw_text(small_font_, hint, fRc,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                          dark_ ? 132 : 100, dark_ ? 146 : 116, dark_ ? 168 : 139);
     }
 
     void on_paint(HWND hwnd) {
@@ -877,130 +1652,103 @@ private:
         int h = rc.bottom - rc.top;
 
         if (canvas_.ensure(w, h)) {
-            // Windows 11 Acrylic 半透明霧面底色（Win10 無 Acrylic 時自動切換為 255 不透明卡片）
-            uint8_t bgAlpha = backdrop_ ? (dark_ ? 168 : 182) : 255;
-            if (dark_) canvas_.clear(28, 31, 38, bgAlpha);
-            else canvas_.clear(247, 249, 252, bgAlpha);
+            uint8_t bgAlpha = backdrop_ ? (dark_ ? 178 : 196) : 255;
+            if (dark_) canvas_.clear(26, 30, 38, bgAlpha);
+            else canvas_.clear(248, 250, 253, bgAlpha);
 
-            float pillRadius = static_cast<float>(scale(6));
-            float barRadius = static_cast<float>(scale(2));
+            if (assistant_mode_) {
+                paint_assistant(w, h);
+            } else {
+                float pillRadius = static_cast<float>(scale(6));
+                float barRadius = static_cast<float>(scale(2));
+                for (size_t i = 0; i < items_.size() && i < item_rects_.size(); ++i) {
+                    const RECT &irc = item_rects_[i];
+                    bool selected = (static_cast<int>(i) == cursor_);
+                    bool hovered = (static_cast<int>(i) == hover_idx_);
 
-            for (size_t i = 0; i < items_.size() && i < item_rects_.size(); ++i) {
-                const RECT &irc = item_rects_[i];
-                bool selected = (static_cast<int>(i) == cursor_);
-                bool hovered = (static_cast<int>(i) == hover_idx_);
-
-                if (selected) {
-                    if (dark_) canvas_.fill_round_rect(irc, pillRadius, 59, 130, 246, 72);
-                    else canvas_.fill_round_rect(irc, pillRadius, 37, 99, 235, 36);
-
-                    if (vertical_) {
-                        RECT bar{ irc.left + scale(2), irc.top + scale(7),
-                                  irc.left + scale(5), irc.bottom - scale(7) };
-                        canvas_.fill_round_rect(bar, barRadius,
-                                                dark_ ? 96 : 37, dark_ ? 165 : 99, dark_ ? 250 : 235, 255);
-                    } else {
-                        RECT bar{ irc.left + scale(10), irc.bottom - scale(3),
-                                  irc.right - scale(10), irc.bottom - scale(1) };
-                        canvas_.fill_round_rect(bar, barRadius,
-                                                dark_ ? 96 : 37, dark_ ? 165 : 99, dark_ ? 250 : 235, 255);
-                    }
-                } else if (hovered) {
-                    if (dark_) canvas_.fill_round_rect(irc, pillRadius, 255, 255, 255, 24);
-                    else canvas_.fill_round_rect(irc, pillRadius, 15, 23, 42, 16);
-                }
-
-                std::wstring idxStr = std::to_wstring(i + 1);
-                if (vertical_) {
-                    RECT idxRc{ irc.left + scale(10), irc.top, irc.left + scale(26), irc.bottom };
                     if (selected) {
+                        if (dark_) canvas_.fill_round_rect(irc, pillRadius, 59, 130, 246, 72);
+                        else canvas_.fill_round_rect(irc, pillRadius, 37, 99, 235, 36);
+                        if (vertical_) {
+                            RECT bar{ irc.left + scale(2), irc.top + scale(7),
+                                      irc.left + scale(5), irc.bottom - scale(7) };
+                            canvas_.fill_round_rect(bar, barRadius,
+                                                    dark_ ? 96 : 37, dark_ ? 165 : 99, dark_ ? 250 : 235, 255);
+                        } else {
+                            RECT bar{ irc.left + scale(10), irc.bottom - scale(3),
+                                      irc.right - scale(10), irc.bottom - scale(1) };
+                            canvas_.fill_round_rect(bar, barRadius,
+                                                    dark_ ? 96 : 37, dark_ ? 165 : 99, dark_ ? 250 : 235, 255);
+                        }
+                    } else if (hovered) {
+                        if (dark_) canvas_.fill_round_rect(irc, pillRadius, 255, 255, 255, 24);
+                        else canvas_.fill_round_rect(irc, pillRadius, 15, 23, 42, 16);
+                    }
+
+                    std::wstring idxStr = std::to_wstring(i + 1);
+                    if (vertical_) {
+                        RECT idxRc{ irc.left + scale(10), irc.top, irc.left + scale(26), irc.bottom };
                         canvas_.draw_text(small_font_, idxStr, idxRc,
                                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                                          dark_ ? 147 : 37, dark_ ? 197 : 99, dark_ ? 253 : 235);
+                                          selected ? (dark_ ? 147 : 37) : (dark_ ? 148 : 115),
+                                          selected ? (dark_ ? 197 : 99) : (dark_ ? 158 : 125),
+                                          selected ? (dark_ ? 253 : 235) : (dark_ ? 175 : 140));
+                        int rightLimit = irc.right - scale(10);
+                        if (!item_tags_[i].empty()) {
+                            SIZE szCmt{};
+                            HFONT old = static_cast<HFONT>(SelectObject(canvas_.dc(), small_font_));
+                            GetTextExtentPoint32W(canvas_.dc(), item_tags_[i].c_str(),
+                                                  static_cast<int>(item_tags_[i].size()), &szCmt);
+                            SelectObject(canvas_.dc(), old);
+                            int badgeW = szCmt.cx + scale(12);
+                            int badgeH = std::min(static_cast<int>(irc.bottom - irc.top) - scale(8), szCmt.cy + scale(4));
+                            RECT badgeRc{ rightLimit - badgeW, (irc.top + irc.bottom - badgeH) / 2,
+                                          rightLimit, (irc.top + irc.bottom + badgeH) / 2 };
+                            if (dark_) canvas_.fill_round_rect(badgeRc, static_cast<float>(scale(4)), 255, 255, 255, 22);
+                            else canvas_.fill_round_rect(badgeRc, static_cast<float>(scale(4)), 37, 99, 235, 20);
+                            canvas_.draw_text(small_font_, item_tags_[i], badgeRc,
+                                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                                              dark_ ? 180 : 71, dark_ ? 192 : 85, dark_ ? 212 : 105);
+                            rightLimit = badgeRc.left - scale(8);
+                        }
+                        RECT txtRc{ irc.left + scale(30), irc.top, rightLimit, irc.bottom };
+                        canvas_.draw_text(selected ? bold_font_ : font_, items_[i].text, txtRc,
+                                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                                          dark_ ? (selected ? 255 : 230) : (selected ? 15 : 35),
+                                          dark_ ? (selected ? 255 : 233) : (selected ? 23 : 43),
+                                          dark_ ? (selected ? 255 : 240) : (selected ? 42 : 58));
                     } else {
+                        RECT idxRc{ irc.left + scale(8), irc.top, irc.left + scale(22), irc.bottom };
                         canvas_.draw_text(small_font_, idxStr, idxRc,
                                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                                          dark_ ? 148 : 115, dark_ ? 158 : 125, dark_ ? 175 : 140);
-                    }
-
-                    int rightLimit = irc.right - scale(10);
-                    if (!items_[i].comment.empty()) {
-                        SIZE szCmt{};
-                        HFONT old = static_cast<HFONT>(SelectObject(canvas_.dc(), small_font_));
-                        GetTextExtentPoint32W(canvas_.dc(), items_[i].comment.c_str(),
-                                              static_cast<int>(items_[i].comment.size()), &szCmt);
-                        SelectObject(canvas_.dc(), old);
-
-                        int badgeW = szCmt.cx + scale(12);
-                        int badgeH = std::min(irc.bottom - irc.top - scale(8), szCmt.cy + scale(4));
-                        RECT badgeRc{ rightLimit - badgeW,
-                                      (irc.top + irc.bottom - badgeH) / 2,
-                                      rightLimit,
-                                      (irc.top + irc.bottom + badgeH) / 2 };
-                        if (dark_) canvas_.fill_round_rect(badgeRc, static_cast<float>(scale(4)), 255, 255, 255, 22);
-                        else canvas_.fill_round_rect(badgeRc, static_cast<float>(scale(4)), 37, 99, 235, 20);
-
-                        canvas_.draw_text(small_font_, items_[i].comment, badgeRc,
-                                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                                          dark_ ? 180 : 71, dark_ ? 192 : 85, dark_ ? 212 : 105);
-                        rightLimit = badgeRc.left - scale(8);
-                    }
-
-                    RECT txtRc{ irc.left + scale(30), irc.top, rightLimit, irc.bottom };
-                    if (dark_) {
+                                          selected ? (dark_ ? 147 : 37) : (dark_ ? 148 : 115),
+                                          selected ? (dark_ ? 197 : 99) : (dark_ ? 158 : 125),
+                                          selected ? (dark_ ? 253 : 235) : (dark_ ? 175 : 140));
+                        int rightLimit = irc.right - scale(8);
+                        if (!item_tags_[i].empty()) {
+                            RECT cmtRc{ irc.left + scale(24), irc.top, rightLimit, irc.bottom };
+                            canvas_.draw_text(small_font_, item_tags_[i], cmtRc,
+                                              DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                                              dark_ ? 160 : 100, dark_ ? 174 : 116, dark_ ? 192 : 139);
+                        }
+                        RECT txtRc{ irc.left + scale(24), irc.top, rightLimit, irc.bottom };
                         canvas_.draw_text(selected ? bold_font_ : font_, items_[i].text, txtRc,
                                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                                          selected ? 255 : 230, selected ? 255 : 233, selected ? 255 : 240);
-                    } else {
-                        canvas_.draw_text(selected ? bold_font_ : font_, items_[i].text, txtRc,
-                                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                                          selected ? 15 : 35, selected ? 23 : 43, selected ? 42 : 58);
+                                          dark_ ? (selected ? 255 : 230) : (selected ? 15 : 35),
+                                          dark_ ? (selected ? 255 : 233) : (selected ? 23 : 43),
+                                          dark_ ? (selected ? 255 : 240) : (selected ? 42 : 58));
                     }
-                } else {
-                    // 橫式膠囊渲染
-                    RECT idxRc{ irc.left + scale(8), irc.top, irc.left + scale(22), irc.bottom };
-                    canvas_.draw_text(small_font_, idxStr, idxRc,
-                                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                                      selected ? (dark_ ? 147 : 37) : (dark_ ? 148 : 115),
-                                      selected ? (dark_ ? 197 : 99) : (dark_ ? 158 : 125),
-                                      selected ? (dark_ ? 253 : 235) : (dark_ ? 175 : 140));
-
-                    int rightLimit = irc.right - scale(8);
-                    if (!items_[i].comment.empty()) {
-                        RECT cmtRc{ irc.left + scale(24), irc.top, rightLimit, irc.bottom };
-                        canvas_.draw_text(small_font_, items_[i].comment, cmtRc,
-                                          DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                                          dark_ ? 160 : 100, dark_ ? 174 : 116, dark_ ? 192 : 139);
-                    }
-
-                    RECT txtRc{ irc.left + scale(24), irc.top, rightLimit, irc.bottom };
-                    canvas_.draw_text(selected ? bold_font_ : font_, items_[i].text, txtRc,
-                                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                                      dark_ ? (selected ? 255 : 230) : (selected ? 15 : 35),
-                                      dark_ ? (selected ? 255 : 233) : (selected ? 23 : 43),
-                                      dark_ ? (selected ? 255 : 240) : (selected ? 42 : 58));
                 }
+                draw_header_icons();
             }
-
-            // 右上角齒輪快捷按鈕（點擊直接開啟設定視窗）
-            if (hover_gear_) {
-                if (dark_) canvas_.fill_round_rect(gear_rect_, static_cast<float>(scale(5)), 255, 255, 255, 34);
-                else canvas_.fill_round_rect(gear_rect_, static_cast<float>(scale(5)), 15, 23, 42, 22);
-            }
-            canvas_.draw_text(small_font_, L"\u2699", gear_rect_,
-                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                              hover_gear_ ? (dark_ ? 240 : 37) : (dark_ ? 140 : 145),
-                              hover_gear_ ? (dark_ ? 244 : 99) : (dark_ ? 150 : 155),
-                              hover_gear_ ? (dark_ ? 250 : 235) : (dark_ ? 165 : 170));
 
             if (!backdrop_) {
                 if (dark_) canvas_.stroke_border_1px(64, 70, 82, 255);
-                else canvas_.stroke_border_1px(210, 216, 226, 255);
+                else canvas_.stroke_border_1px(203, 213, 225, 255);
             }
 
             BitBlt(hdc, 0, 0, w, h, canvas_.dc(), 0, 0, SRCCOPY);
         }
-
         EndPaint(hwnd, &ps);
     }
 
@@ -1008,20 +1756,37 @@ private:
     HFONT font_ = nullptr;
     HFONT bold_font_ = nullptr;
     HFONT small_font_ = nullptr;
+    HFONT sym_font_ = nullptr;
     UINT dpi_ = 96;
     int cursor_ = 0;
     int hover_idx_ = -1;
+    int hover_tab_ = -1;
     bool hover_gear_ = false;
+    bool hover_bot_ = false;
     bool tracking_mouse_ = false;
     bool vertical_ = true;
     int theme_mode_ = 0;
     bool dark_ = false;
     bool backdrop_ = false;
     bool theme_initialized_ = false;
+
+    bool assistant_mode_ = false;
+    int assistant_tab_ = 0;
+    std::wstring symbol_subcat_;
+    int header_h_ = 38;
+    int tab_bar_bottom_ = 70;
+    int footer_top_ = 120;
+    RECT tab_rects_[4]{};
     RECT gear_rect_{};
+    RECT bot_rect_{};
+    RECT last_anchor_{};
     std::vector<RECT> item_rects_;
+    std::vector<std::wstring> item_tags_;
+    std::vector<std::wstring> item_previews_;
     ICandidateClickHandler *handler_ = nullptr;
     std::vector<cedryu::win::CandidateItem> items_;
+    MiniBubbleWindow hover_tip_;
+    MiniBubbleWindow result_toast_;
     ArgbCanvas canvas_;
 };
 
@@ -1264,10 +2029,36 @@ public:
         }
     }
 
-    void on_open_settings() override {
+    static void open_settings_app(bool openGuide) {
         std::wstring exe = get_module_dir() + L"\\cedryu-settings.exe";
         if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            ShellExecuteW(nullptr, L"open", exe.c_str(), openGuide ? L"--guide" : nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    }
+
+    void on_open_settings() override {
+        open_settings_app(false);
+    }
+
+    void on_toggle_assistant() override {
+        if (!thread_mgr_ || !core_.is_loaded() || !session_) return;
+        ITfContext *pic = get_top_context();
+        if (pic) {
+            cedryu::win::KeyResult res = core_.process_key(session_, CEDRYU_KEY_ASSISTANT, 0, false);
+            if (res.handled) apply_result(pic, std::move(res));
+            pic->Release();
+        }
+    }
+
+    void on_select_assistant_tab(int tab_index) override {
+        if (!thread_mgr_ || !core_.is_loaded() || !session_) return;
+        int clamped = std::clamp(tab_index, 0, 3);
+        uint32_t kind = static_cast<uint32_t>(CEDRYU_KEY_ASSISTANT_TAB_0 + clamped);
+        ITfContext *pic = get_top_context();
+        if (pic) {
+            cedryu::win::KeyResult res = core_.process_key(session_, kind, 0, false);
+            if (res.handled) apply_result(pic, std::move(res));
+            pic->Release();
         }
     }
 
@@ -1796,11 +2587,263 @@ private:
         }
     }
 
+    struct UrlCleanResult {
+        bool is_url = false;
+        int removed = 0;
+        std::wstring cleaned;
+    };
+
+    static std::wstring trim_ws(const std::wstring &input) {
+        size_t start = 0, end = input.size();
+        while (start < end && (input[start] == L' ' || input[start] == L'\t' || input[start] == L'\r' || input[start] == L'\n')) ++start;
+        while (end > start && (input[end - 1] == L' ' || input[end - 1] == L'\t' || input[end - 1] == L'\r' || input[end - 1] == L'\n')) --end;
+        return input.substr(start, end - start);
+    }
+
+    static bool ascii_starts_with_ci(const std::wstring &s, const wchar_t *prefix) {
+        size_t i = 0;
+        while (prefix[i] != L'\0') {
+            if (i >= s.size()) return false;
+            wchar_t a = s[i];
+            if (a >= L'A' && a <= L'Z') a = static_cast<wchar_t>(a - L'A' + L'a');
+            if (a != prefix[i]) return false;
+            ++i;
+        }
+        return true;
+    }
+
+    static UrlCleanResult clean_url_tracking_params_safe(const std::wstring &input) {
+        UrlCleanResult out;
+        std::wstring s = trim_ws(input);
+        if (s.empty() || s.size() > 4096) return out;
+        if (!ascii_starts_with_ci(s, L"http://") && !ascii_starts_with_ci(s, L"https://")) return out;
+        for (wchar_t ch : s) {
+            if (ch <= 0x20 || ch == 0x7F) return out;
+        }
+        out.is_url = true;
+        size_t hash = s.find(L'#');
+        size_t q = s.find(L'?');
+        if (q == std::wstring::npos || (hash != std::wstring::npos && q > hash)) {
+            out.cleaned = s;
+            return out;
+        }
+        std::wstring base = s.substr(0, q);
+        std::wstring query = (hash == std::wstring::npos) ? s.substr(q + 1) : s.substr(q + 1, hash - q - 1);
+        std::wstring frag = (hash == std::wstring::npos) ? L"" : s.substr(hash);
+
+        auto is_tracking = [](const std::wstring &kv) -> bool {
+            size_t eq = kv.find(L'=');
+            std::wstring key = (eq == std::wstring::npos) ? kv : kv.substr(0, eq);
+            for (auto &ch : key) {
+                if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            }
+            if (key.rfind(L"utm_", 0) == 0) return true;
+            return key == L"fbclid" || key == L"gclid" || key == L"dclid" ||
+                   key == L"gbraid" || key == L"wbraid" || key == L"msclkid" ||
+                   key == L"yclid" || key == L"igshid" || key == L"si" ||
+                   key == L"mc_cid" || key == L"mc_eid" || key == L"spm" ||
+                   key == L"ref_src" || key == L"ref_url" || key == L"mkt_tok" ||
+                   key == L"_hsenc" || key == L"_hsmi" || key == L"oly_enc_id" ||
+                   key == L"oly_anon_id" || key == L"vero_id" || key == L"s_kwcid";
+        };
+
+        std::wstring kept;
+        size_t pos = 0;
+        while (pos <= query.size()) {
+            size_t amp = query.find(L'&', pos);
+            std::wstring part = (amp == std::wstring::npos) ? query.substr(pos) : query.substr(pos, amp - pos);
+            if (!part.empty()) {
+                if (is_tracking(part)) {
+                    ++out.removed;
+                } else {
+                    if (!kept.empty()) kept.push_back(L'&');
+                    kept += part;
+                }
+            }
+            if (amp == std::wstring::npos) break;
+            pos = amp + 1;
+        }
+        out.cleaned = kept.empty() ? (base + frag) : (base + L"?" + kept + frag);
+        return out;
+    }
+
+    static std::wstring normalize_clipboard_whitespace(const std::wstring &raw) {
+        std::wstring s = raw;
+        // 統一換行並去掉每行尾端空白與過多連續空行
+        std::vector<std::wstring> lines;
+        std::wstring cur;
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == L'\r') {
+                if (i + 1 < s.size() && s[i + 1] == L'\n') ++i;
+                while (!cur.empty() && (cur.back() == L' ' || cur.back() == L'\t')) cur.pop_back();
+                lines.push_back(cur);
+                cur.clear();
+            } else if (s[i] == L'\n') {
+                while (!cur.empty() && (cur.back() == L' ' || cur.back() == L'\t')) cur.pop_back();
+                lines.push_back(cur);
+                cur.clear();
+            } else {
+                cur.push_back(s[i]);
+            }
+        }
+        while (!cur.empty() && (cur.back() == L' ' || cur.back() == L'\t')) cur.pop_back();
+        lines.push_back(cur);
+
+        size_t first = 0, last = lines.size();
+        while (first < last && lines[first].empty()) ++first;
+        while (last > first && lines[last - 1].empty()) --last;
+
+        std::wstring out;
+        int blankRun = 0;
+        for (size_t i = first; i < last; ++i) {
+            if (lines[i].empty()) {
+                if (++blankRun > 1) continue;
+            } else {
+                blankRun = 0;
+            }
+            if (!out.empty()) out.push_back(L'\n');
+            out += lines[i];
+        }
+        return trim_ws(out);
+    }
+
+    static std::wstring wrap_inline_or_block_code(const std::wstring &raw) {
+        std::wstring s = trim_ws(raw);
+        if (s.empty()) return L"";
+        if (s.find(L'\n') != std::wstring::npos || s.find(L'\r') != std::wstring::npos) {
+            return L"```\n" + s + L"\n```";
+        }
+        if (s.find(L'`') != std::wstring::npos) {
+            return L"`` " + s + L" ``";
+        }
+        return L"`" + s + L"`";
+    }
+
+    static bool read_clipboard_text(std::wstring &out) {
+        out.clear();
+        if (!OpenClipboard(nullptr)) return false;
+        HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+        bool ok = false;
+        if (hData) {
+            const wchar_t *psz = static_cast<const wchar_t *>(GlobalLock(hData));
+            if (psz) {
+                size_t maxLen = 8192;
+                size_t len = 0;
+                while (len < maxLen && psz[len] != L'\0') ++len;
+                out.assign(psz, len);
+                ok = true;
+                GlobalUnlock(hData);
+            }
+        }
+        CloseClipboard();
+        return ok;
+    }
+
     void apply_result(ITfContext *pic, cedryu::win::KeyResult res) {
+        std::wstring toastMsg;
+        bool toastAccent = true;
+
+        if (!res.commit_text.empty() && res.commit_text.find(L'\x01') != std::wstring::npos) {
+            const std::wstring kOpenSettings = L"\x01@OPEN_SETTINGS";
+            const std::wstring kOpenGuide = L"\x01@OPEN_GUIDE";
+            const std::wstring kOpenDir = L"\x01@OPEN_CONFIG_DIR";
+            const std::wstring kClipClean = L"\x01@CLIP_CLEAN_URL";
+            const std::wstring kClipMd = L"\x01@CLIP_MD_LINK";
+            const std::wstring kClipTrim = L"\x01@CLIP_TRIM";
+            const std::wstring kClipCode = L"\x01@CLIP_CODE";
+            const std::wstring kClipTpl = L"\x01@CLIP_TPL:";
+
+            if (auto pos = res.commit_text.find(kOpenGuide); pos != std::wstring::npos) {
+                res.commit_text.erase(pos, kOpenGuide.size());
+                open_settings_app(true);
+                toastMsg = L"正在開啟互動教學";
+            } else if (auto pos = res.commit_text.find(kOpenSettings); pos != std::wstring::npos) {
+                res.commit_text.erase(pos, kOpenSettings.size());
+                open_settings_app(false);
+                toastMsg = L"正在開啟設定視窗";
+            } else if (auto pos = res.commit_text.find(kOpenDir); pos != std::wstring::npos) {
+                res.commit_text.erase(pos, kOpenDir.size());
+                std::wstring dir = cedryu::win::get_config_dir();
+                cedryu::win::ensure_directory_recursive(dir);
+                ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                toastMsg = L"已開啟設定資料夾";
+            } else if (auto pos = res.commit_text.find(kClipClean); pos != std::wstring::npos) {
+                std::wstring clip;
+                if (!read_clipboard_text(clip) || trim_ws(clip).empty()) {
+                    res.commit_text.erase(pos, kClipClean.size());
+                    toastMsg = L"剪貼簿是空的";
+                    toastAccent = false;
+                } else {
+                    UrlCleanResult cr = clean_url_tracking_params_safe(clip);
+                    if (!cr.is_url) {
+                        res.commit_text.erase(pos, kClipClean.size());
+                        toastMsg = L"剪貼簿不是 http(s) 網址";
+                        toastAccent = false;
+                    } else {
+                        res.commit_text.replace(pos, kClipClean.size(), cr.cleaned);
+                        toastMsg = (cr.removed > 0)
+                                       ? (L"已清理 " + std::to_wstring(cr.removed) + L" 個追蹤碼")
+                                       : L"網址乾淨，已貼上";
+                    }
+                }
+            } else if (auto pos = res.commit_text.find(kClipMd); pos != std::wstring::npos) {
+                std::wstring clip;
+                UrlCleanResult cr;
+                if (read_clipboard_text(clip)) cr = clean_url_tracking_params_safe(clip);
+                if (!cr.is_url) {
+                    res.commit_text.erase(pos, kClipMd.size());
+                    toastMsg = L"剪貼簿不是 http(s) 網址";
+                    toastAccent = false;
+                } else {
+                    res.commit_text.replace(pos, kClipMd.size(), L"[](" + cr.cleaned + L")");
+                    toastMsg = (cr.removed > 0)
+                                   ? (L"已清 " + std::to_wstring(cr.removed) + L" 個參數並轉 MD 連結")
+                                   : L"已插入 Markdown 連結";
+                }
+            } else if (auto pos = res.commit_text.find(kClipTrim); pos != std::wstring::npos) {
+                std::wstring clip;
+                if (!read_clipboard_text(clip) || trim_ws(clip).empty()) {
+                    res.commit_text.erase(pos, kClipTrim.size());
+                    toastMsg = L"剪貼簿是空的";
+                    toastAccent = false;
+                } else {
+                    res.commit_text.replace(pos, kClipTrim.size(), normalize_clipboard_whitespace(clip));
+                    toastMsg = L"已整理剪貼簿空白";
+                }
+            } else if (auto pos = res.commit_text.find(kClipCode); pos != std::wstring::npos) {
+                std::wstring clip;
+                if (!read_clipboard_text(clip) || trim_ws(clip).empty()) {
+                    res.commit_text.erase(pos, kClipCode.size());
+                    toastMsg = L"剪貼簿是空的";
+                    toastAccent = false;
+                } else {
+                    res.commit_text.replace(pos, kClipCode.size(), wrap_inline_or_block_code(clip));
+                    toastMsg = L"已包成程式碼格式";
+                }
+            } else if (auto pos = res.commit_text.find(kClipTpl); pos != std::wstring::npos) {
+                std::wstring tpl = res.commit_text.substr(pos + kClipTpl.size());
+                std::wstring clip;
+                bool hasClip = read_clipboard_text(clip) && !clip.empty();
+                size_t p = 0;
+                const std::wstring ph = L"{clipboard}";
+                while ((p = tpl.find(ph, p)) != std::wstring::npos) {
+                    tpl.replace(p, ph.size(), clip);
+                    p += clip.size();
+                }
+                res.commit_text.replace(pos, res.commit_text.size() - pos, tpl);
+                toastMsg = hasClip ? L"已代入剪貼簿內容" : L"剪貼簿是空的，已保留空位";
+                toastAccent = hasClip;
+            }
+        }
+
         auto *session = new EditSession(this, pic, std::move(res));
         HRESULT hrSession = S_OK;
         pic->RequestEditSession(client_id_, session, TF_ES_SYNC | TF_ES_READWRITE, &hrSession);
         session->Release();
+
+        if (!toastMsg.empty()) {
+            cand_wnd_.show_result_toast(toastMsg, toastAccent);
+        }
     }
 
     void do_edit_session(TfEditCookie ec, ITfContext *pic, const cedryu::win::KeyResult &res) {
@@ -1921,7 +2964,7 @@ private:
 
         if (!res.candidates.empty()) {
             if (hasAnchor) {
-                cand_wnd_.show(anchor, res.candidates, res.candidate_cursor);
+                cand_wnd_.show(anchor, res.candidates, res.candidate_cursor, res.preedit_text);
             }
         } else {
             cand_wnd_.hide();
