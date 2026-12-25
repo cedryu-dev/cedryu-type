@@ -259,4 +259,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release upload $tag cedryu-type-windows-x64.zip --clobber
+          $assets = @()
+          foreach ($f in @("cedryu-type-windows-x64.zip", "windows\installer-out\cedryu-type-setup-x64.exe")) {
+            if (Test-Path $f) { $assets += $f }
+          }
+          if ($assets.Count -eq 0) {
+            throw "No Windows release assets found to upload."
+          }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            $global:LASTEXITCODE = 0
+            gh release create $tag $assets --title "Cedryu Type $tag" --generate-notes
+          } else {
+            gh release upload $tag $assets --clobber
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to publish GitHub Release assets for $tag (exit code $LASTEXITCODE)"
+          }
