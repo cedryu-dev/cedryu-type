@@ -5,7 +5,7 @@
 <h1 align="center">Cedryu Type</h1>
 
 <p align="center">
-  免按 Shift 的智慧注音與中英混打輸入法引擎，支援 <b>Fcitx 5</b> 與 <b>Windows (TSF)</b>，以 <b>Rust</b> 與 C++ 打造。
+  免按 Shift 的智慧注音、英文與日文羅馬字三語輸入法引擎，支援 <b>Fcitx 5</b> 與 <b>Windows (TSF)</b>，以 <b>Rust</b> 與 C++ 打造。
 </p>
 
 <p align="center">
@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install
 
 ### 方式一：直接下載安裝檔
 1. 前往 [v0.5.2 Release 頁面](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.5.2) 下載 **`cedryu-type-setup-x64.exe`**（支援 Windows 10 / 11 64 位元；會安裝至 `C:\Program Files\CedryuType\` 並自動註冊繁體中文輸入法）。
-2. 預期 SHA-256：`CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D`
+2. 預期 SHA-256：`6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D`
 3. 雙擊執行安裝檔。因為本開源安裝檔尚未進行程式碼簽章，若出現 **「Windows 已保護您的電腦」**（SmartScreen）提示，請先確認來源為官方 GitHub Release（並核對上方 SHA-256），再點選 **「其他資訊」→「仍要執行」**。
 4. 安裝完成後，若語言列沒有立即出現 **Cedryu Type**，請重開要輸入文字的應用程式，或登出後重新登入 Windows。
 
@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install
 $out = "$env:TEMP\cedryu-type-setup-x64.exe"
 Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.2/cedryu-type-setup-x64.exe" -OutFile $out
 Get-FileHash $out -Algorithm SHA256
-# 預期 SHA-256：CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D
+# 預期 SHA-256：6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D
 Start-Process $out -Verb RunAs -Wait
 ~~~
 
@@ -62,12 +62,15 @@ Start-Process $out -Verb RunAs -Wait
 | `cedryu-ctl uninstall` | 完整移除 Cedryu Type |
 
 ## 功能特色
-- **免按 Shift 自動中英切換（10,000+ 英文單字）**：依上下文慣性平滑切換中英文，適用標準美式鍵盤配置（`KB_DEFAULT`）。
+- **免按 Shift 三語自動切換（注音／英文／日文）**：適用標準美式鍵盤配置（`KB_DEFAULT`），依語境自動切換注音、英文（10,000+ 單字）與日文羅馬字（自動轉假名與常用漢字，支援 `wa`、`wo`、`no`、`to`、`ni`、`de`、`ga`、`mo`、`ka`、`ne`、`yo`、`desu`、`masu` 等助詞語境判斷）。
+- **兩層游標前文偵測（Surrounding Text）**：非組字期間讀取游標前文字（Linux Fcitx 5 `surroundingText`／Windows TSF `ITfRange::GetText`），若應用程式不支援則自動退回 session 記憶，句中補字更準確且不干擾 preedit。
+- **日文詞庫隔離**：日文漢字轉換結果不寫入中文常用詞庫（`user_phrases.tsv`），避免跨語言詞庫汙染。
 - **智慧拼字校正與自動補全**：即時 Damerau-Levenshtein 錯字修正（`pyhton` → `python`），並支援按 `Tab` 前綴補全。
 - **個人詞庫與回饋學習**：自動學習自訂英文單字（`user_words.tsv`），並記住使用 `Tab` 切換語言的偏好（`user_prefs.tsv`）。
 - **方向鍵選字與自動翻頁**：注音與英文／片語候選皆支援方向鍵選字與自動翻頁（`↓`、`←/→/↑/↓`、`Enter`/`Space`、`1–9`）。
 - **技術字面值保護**：保留網址、路徑、電子郵件、版本號與連字號詞彙（如 `gpt-4`、`v0.3.1`、`cedryu-type`）。
-- **原生雙語圖形設定介面**：可於 `fcitx5-configtool` 開關自動切換、自動補全、拼字校正、中英文自動空格、快速標點（`Ctrl + , . ; : ? ! ' [ ]`）與每頁候選字數。
+- **原生雙語圖形設定介面**：可於 `fcitx5-configtool` 開關自動切換、自動補全、拼字校正、中英文自動空格、快速標點（`Ctrl + , . ; : ? ! ' [ ]`，已修正 Windows TSF 與 Linux Chromium／Electron 相容性）與每頁候選字數。
+- **Windows TSF 現代化介面與遊戲相容**：內建 Win11 圓角壓克力候選窗、獨立設定程式（`cedryu-settings.exe`）、`Shift` 切換與遊戲 WASD 放行處理。
 
 ## 手動編譯（打包者適用）
 

@@ -5,7 +5,7 @@
 <h1 align="center">Cedryu Type</h1>
 
 <p align="center">
-  A zero-Shift smart Zhuyin (Bopomofo) & English input method engine for <b>Fcitx 5</b> and <b>Windows (TSF)</b>, written in <b>Rust</b> and C++.
+  A zero-Shift smart Zhuyin (Bopomofo), English & Japanese Romaji input method engine for <b>Fcitx 5</b> and <b>Windows (TSF)</b>, written in <b>Rust</b> and C++.
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@ Press **`Ctrl + Space`** to start typing immediately.
 
 #### Option 1: Direct Installer Download
 1. Download **`cedryu-type-setup-x64.exe`** from the [v0.5.2 Release page](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.5.2) (Windows 10 / 11, 64-bit; installs to `C:\Program Files\CedryuType\` and automatically registers the Traditional Chinese TSF profile).
-2. Expected SHA-256: `CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D`
+2. Expected SHA-256: `6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D`
 3. Run the installer. Because this open-source build is not yet code-signed, Windows SmartScreen may display **"Windows protected your PC."** Verify the file came from the official GitHub Release (and match the SHA-256 above), then click **More info → Run anyway**.
 4. If **Cedryu Type** does not appear in the language bar right away, restart your target application or sign out and back in to Windows.
 
@@ -38,7 +38,7 @@ Press **`Ctrl + Space`** to start typing immediately.
 $out = "$env:TEMP\cedryu-type-setup-x64.exe"
 Invoke-WebRequest "https://github.com/cedryu-dev/cedryu-type/releases/download/v0.5.2/cedryu-type-setup-x64.exe" -OutFile $out
 Get-FileHash $out -Algorithm SHA256
-# Expected SHA-256: CA40794E7E977589C7CF2D45A0A4DA9C3A077C81B6FEA91F3DEE11F5F35A545D
+# Expected SHA-256: 6BE749FEE1FF1873CA680D515AD4F5D114A63363C707CC3A5348D451014CB86D
 Start-Process $out -Verb RunAs -Wait
 ```
 
@@ -63,12 +63,15 @@ Open **"Cedryu Type Settings"** from your desktop app menu, or run `cedryu-ctl` 
 | `cedryu-ctl uninstall` | Cleanly uninstall Cedryu Type |
 
 ## Features
-- **Zero-Shift Auto Switching (10,000+ English Words)**: Context-aware language momentum with seamless Chinese ↔ English transitions on standard US QWERTY (`KB_DEFAULT`).
+- **Zero-Shift Trilingual Auto Switching (Zhuyin / English / Japanese)**: Context-aware switching across Zhuyin, English (10,000+ words), and Japanese Romaji (auto Kana/Kanji conversion with contextual particle detection such as `wa`, `wo`, `no`, `to`, `ni`, `de`, `ga`, `mo`, `ka`, `ne`, `yo`, `desu`, `masu`) on standard US QWERTY (`KB_DEFAULT`).
+- **Two-Layer Surrounding Text Context**: Reads text before the cursor via Fcitx 5 `surroundingText` (Linux) and TSF `ITfRange::GetText` (Windows) when not composing, falling back to session momentum so mid-sentence continuations stay accurate without disturbing preedit.
+- **Japanese Phrase Isolation**: Keeps Japanese Kanji conversions out of the Chinese user phrase dictionary (`user_phrases.tsv`) to prevent cross-language pollution.
 - **Smart Typo Correction & Autocomplete**: Real-time Damerau-Levenshtein typo fixes (`pyhton` → `python`) and prefix completions via `Tab`.
 - **Personal Vocabulary & Feedback Learning**: Automatically learns custom English words (`user_words.tsv`) and remembers `Tab` language flips (`user_prefs.tsv`).
 - **Arrow-Key Candidate Navigation**: Full arrow-key selection with auto-paging for both Zhuyin and English/snippet suggestions (`↓`, `←/→/↑/↓`, `Enter`/`Space`, `1–9`).
 - **Smart Technical Literal Protection**: Preserves URLs, paths, emails, versions, and hyphenated terms (`gpt-4`, `v0.3.1`, `cedryu-type`).
-- **Native Bilingual GUI Config**: Toggle auto-switch, autocomplete, typo correction, auto ZH/EN spacing, quick punctuation (`Ctrl + , . ; : ? ! ' [ ]`), and page size in `fcitx5-configtool`.
+- **Native Bilingual GUI Config**: Toggle auto-switch, autocomplete, typo correction, auto ZH/EN spacing, quick punctuation (`Ctrl + , . ; : ? ! ' [ ]` — fixed for Windows TSF and Linux Chromium/Electron), and page size in `fcitx5-configtool`.
+- **Windows TSF Modern UI & Gaming Compatibility**: Includes a Windows 11 Acrylic rounded candidate window, standalone settings GUI (`cedryu-settings.exe`), `Shift` mode toggle, and gaming WASD pass-through handling.
 
 ## Manual Build (For Packagers)
 
