@@ -6,4 +6,4 @@ license = "GPL-3.0-or-later"
 description = "Zero-Shift hybrid Zhuyin/English input engine for Fcitx 5"
 
 [lib]
-crate-type = ["staticlib", "rlib"]
+crate-type = ["staticlib", "cdylib"]

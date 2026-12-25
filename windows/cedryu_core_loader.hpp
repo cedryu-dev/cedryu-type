@@ -1,0 +1,179 @@
+/*
+ * Copyright 2026 Cedryu Type Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Lightweight Windows loader bridging Win32 virtual keys & UTF-16
+ * directly to the shared cedryu_core.dll ABI.
+ */
+#ifndef CEDRYU_WINDOWS_CORE_LOADER_HPP
+#define CEDRYU_WINDOWS_CORE_LOADER_HPP
+
+#ifndef _WIN32
+#error "This header is intended for Windows builds."
+#endif
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+#define CEDRYU_NO_PROTOTYPES
+#include "../src/cedryu_core.h"
+
+namespace cedryu::win {
+
+struct CandidateItem {
+    std::wstring text;
+    std::wstring comment;
+};
+
+struct KeyResult {
+    bool handled = false;
+    int32_t cursor_pos = -1;
+    int32_t candidate_cursor = 0;
+    std::wstring commit_text;
+    std::wstring preedit_text;
+    std::vector<CandidateItem> candidates;
+};
+
+inline std::wstring utf8_to_utf16(const char *s) {
+    if (!s || s[0] == '\0') return {};
+    int len = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    if (len <= 1) return {};
+    std::wstring out(static_cast<size_t>(len - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, out.data(), len - 1);
+    return out;
+}
+
+inline uint32_t map_win_vk(WPARAM vk) {
+    switch (vk) {
+        case VK_BACK:   return CEDRYU_KEY_BACKSPACE;
+        case VK_RETURN: return CEDRYU_KEY_ENTER;
+        case VK_TAB:    return CEDRYU_KEY_TAB;
+        case VK_SPACE:  return CEDRYU_KEY_SPACE;
+        case VK_ESCAPE: return CEDRYU_KEY_ESCAPE;
+        case VK_LEFT:   return CEDRYU_KEY_LEFT;
+        case VK_RIGHT:  return CEDRYU_KEY_RIGHT;
+        case VK_UP:     return CEDRYU_KEY_UP;
+        case VK_DOWN:   return CEDRYU_KEY_DOWN;
+        case VK_PRIOR:  return CEDRYU_KEY_PAGE_UP;
+        case VK_NEXT:   return CEDRYU_KEY_PAGE_DOWN;
+        default:        return CEDRYU_KEY_CHAR;
+    }
+}
+
+class CoreDll {
+public:
+    ~CoreDll() { unload(); }
+
+    bool load(const std::wstring &dll_path = L"cedryu_core.dll") {
+        unload();
+        mod_ = LoadLibraryW(dll_path.c_str());
+        if (!mod_) return false;
+
+        set_config_ = reinterpret_cast<FnSetConfig>(GetProcAddress(mod_, "cedryu_set_config"));
+        reload_data_ = reinterpret_cast<FnReload>(GetProcAddress(mod_, "cedryu_reload_user_data"));
+        session_new_ = reinterpret_cast<FnNew>(GetProcAddress(mod_, "cedryu_session_new"));
+        session_free_ = reinterpret_cast<FnFree>(GetProcAddress(mod_, "cedryu_session_free"));
+        session_reset_ = reinterpret_cast<FnReset>(GetProcAddress(mod_, "cedryu_session_reset"));
+        process_key_ = reinterpret_cast<FnProcessKey>(GetProcAddress(mod_, "cedryu_process_key"));
+        select_cand_ = reinterpret_cast<FnSelectCand>(GetProcAddress(mod_, "cedryu_select_candidate"));
+        output_free_ = reinterpret_cast<FnOutputFree>(GetProcAddress(mod_, "cedryu_output_free"));
+
+        if (!set_config_ || !reload_data_ || !session_new_ || !session_free_ ||
+            !session_reset_ || !process_key_ || !select_cand_ || !output_free_) {
+            unload();
+            return false;
+        }
+        return true;
+    }
+
+    void unload() {
+        if (mod_) {
+            FreeLibrary(mod_);
+            mod_ = nullptr;
+        }
+    }
+
+    bool is_loaded() const { return mod_ != nullptr; }
+
+    void set_config(const CedryuRuntimeConfig &cfg) const {
+        if (set_config_) set_config_(cfg);
+    }
+
+    void reload_user_data() const {
+        if (reload_data_) reload_data_();
+    }
+
+    CedryuSession *new_session() const {
+        return session_new_ ? session_new_() : nullptr;
+    }
+
+    void free_session(CedryuSession *s) const {
+        if (session_free_ && s) session_free_(s);
+    }
+
+    void reset_session(CedryuSession *s) const {
+        if (session_reset_ && s) session_reset_(s);
+    }
+
+    KeyResult process_key(CedryuSession *s, uint32_t kind, uint32_t codepoint, bool ctrl) const {
+        if (!process_key_ || !output_free_ || !s) return {};
+        return convert_and_free(process_key_(s, kind, codepoint, ctrl));
+    }
+
+    KeyResult select_candidate(CedryuSession *s, size_t local_idx) const {
+        if (!select_cand_ || !output_free_ || !s) return {};
+        return convert_and_free(select_cand_(s, local_idx));
+    }
+
+private:
+    using FnSetConfig = void (*)(CedryuRuntimeConfig);
+    using FnReload = void (*)();
+    using FnNew = CedryuSession *(*)();
+    using FnFree = void (*)(CedryuSession *);
+    using FnReset = void (*)(CedryuSession *);
+    using FnProcessKey = CedryuOutput *(*)(CedryuSession *, uint32_t, uint32_t, bool);
+    using FnSelectCand = CedryuOutput *(*)(CedryuSession *, size_t);
+    using FnOutputFree = void (*)(CedryuOutput *);
+
+    KeyResult convert_and_free(CedryuOutput *raw) const {
+        KeyResult res;
+        if (!raw) return res;
+        res.handled = raw->handled;
+        res.cursor_pos = raw->cursor_pos;
+        res.candidate_cursor = raw->candidate_cursor;
+        res.commit_text = utf8_to_utf16(raw->commit_text);
+        res.preedit_text = utf8_to_utf16(raw->preedit_text);
+        if (raw->candidates && raw->candidate_count > 0) {
+            res.candidates.reserve(raw->candidate_count);
+            for (size_t i = 0; i < raw->candidate_count; ++i) {
+                std::wstring line = utf8_to_utf16(raw->candidates[i]);
+                auto tab = line.find(L'\t');
+                if (tab != std::wstring::npos) {
+                    res.candidates.push_back({line.substr(0, tab), line.substr(tab + 1)});
+                } else {
+                    res.candidates.push_back({std::move(line), {}});
+                }
+            }
+        }
+        // Always free memory inside cedryu_core.dll to stay within the same allocator.
+        output_free_(raw);
+        return res;
+    }
+
+    HMODULE mod_ = nullptr;
+    FnSetConfig set_config_ = nullptr;
+    FnReload reload_data_ = nullptr;
+    FnNew session_new_ = nullptr;
+    FnFree session_free_ = nullptr;
+    FnReset session_reset_ = nullptr;
+    FnProcessKey process_key_ = nullptr;
+    FnSelectCand select_cand_ = nullptr;
+    FnOutputFree output_free_ = nullptr;
+};
+
+} // namespace cedryu::win
+#endif

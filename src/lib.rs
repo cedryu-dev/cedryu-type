@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+#[cfg(unix)]
+use std::ffi::c_long;
 use std::fs;
 use std::path::PathBuf;
 use std::ptr;
@@ -45,6 +47,7 @@ extern "C" {
     fn chewing_cand_choose_by_index(ctx: *mut c_void, index: c_int) -> c_int;
 }
 
+#[cfg(unix)]
 #[repr(C)]
 struct CTm {
     tm_sec: c_int,
@@ -59,9 +62,30 @@ struct CTm {
     _pad: [usize; 4],
 }
 
+#[cfg(unix)]
 extern "C" {
     fn time(tloc: *mut c_long) -> c_long;
     fn localtime_r(timep: *const c_long, result: *mut CTm) -> *mut CTm;
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct CWinTm {
+    tm_sec: c_int,
+    tm_min: c_int,
+    tm_hour: c_int,
+    tm_mday: c_int,
+    tm_mon: c_int,
+    tm_year: c_int,
+    tm_wday: c_int,
+    tm_yday: c_int,
+    tm_isdst: c_int,
+}
+
+#[cfg(windows)]
+extern "C" {
+    fn _time64(tloc: *mut i64) -> i64;
+    fn _localtime64_s(result: *mut CWinTm, timep: *const i64) -> c_int;
 }
 
 struct LocalNow {
@@ -74,13 +98,34 @@ struct LocalNow {
 }
 
 fn current_local_now() -> Option<LocalNow> {
+    const WDAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+    #[cfg(unix)]
     unsafe {
         let ts = time(ptr::null_mut());
         let mut tm: CTm = std::mem::zeroed();
         if localtime_r(&ts, &mut tm).is_null() {
             return None;
         }
-        const WDAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+        let widx = (tm.tm_wday.rem_euclid(7)) as usize;
+        Some(LocalNow {
+            year: tm.tm_year + 1900,
+            mon: tm.tm_mon + 1,
+            day: tm.tm_mday,
+            hour: tm.tm_hour,
+            min: tm.tm_min,
+            wday_zh: WDAYS[widx],
+        })
+    }
+    #[cfg(windows)]
+    unsafe {
+        let ts = _time64(ptr::null_mut());
+        if ts < 0 {
+            return None;
+        }
+        let mut tm: CWinTm = std::mem::zeroed();
+        if _localtime64_s(&mut tm, &ts) != 0 {
+            return None;
+        }
         let widx = (tm.tm_wday.rem_euclid(7)) as usize;
         Some(LocalNow {
             year: tm.tm_year + 1900,
@@ -168,10 +213,20 @@ fn current_config() -> CedryuRuntimeConfig {
 }
 
 fn config_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|p| p.join("cedryu-type"))
+    #[cfg(windows)]
+    {
+        return std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".config")))
+            .map(|p| p.join("cedryu-type"));
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .map(|p| p.join("cedryu-type"))
+    }
 }
 
 fn load_snippets_from_disk() -> Vec<(String, String)> {

@@ -9,6 +9,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(_WIN32) && !defined(CEDRYU_STATIC)
+  #if defined(CEDRYU_CORE_EXPORTS)
+    #define CEDRYU_API __declspec(dllexport)
+  #else
+    #define CEDRYU_API __declspec(dllimport)
+  #endif
+#else
+  #define CEDRYU_API
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -53,14 +63,16 @@ typedef struct CedryuOutput {
     size_t candidate_count;
 } CedryuOutput;
 
-void cedryu_set_config(CedryuRuntimeConfig cfg);
-void cedryu_reload_user_data(void);
-CedryuSession *cedryu_session_new(void);
-void cedryu_session_free(CedryuSession *session);
-void cedryu_session_reset(CedryuSession *session);
-CedryuOutput *cedryu_process_key(CedryuSession *session, uint32_t kind, uint32_t codepoint, bool ctrl);
-CedryuOutput *cedryu_select_candidate(CedryuSession *session, size_t local_index);
-void cedryu_output_free(CedryuOutput *out);
+#ifndef CEDRYU_NO_PROTOTYPES
+CEDRYU_API void cedryu_set_config(CedryuRuntimeConfig cfg);
+CEDRYU_API void cedryu_reload_user_data(void);
+CEDRYU_API CedryuSession *cedryu_session_new(void);
+CEDRYU_API void cedryu_session_free(CedryuSession *session);
+CEDRYU_API void cedryu_session_reset(CedryuSession *session);
+CEDRYU_API CedryuOutput *cedryu_process_key(CedryuSession *session, uint32_t kind, uint32_t codepoint, bool ctrl);
+CEDRYU_API CedryuOutput *cedryu_select_candidate(CedryuSession *session, size_t local_index);
+CEDRYU_API void cedryu_output_free(CedryuOutput *out);
+#endif
 
 #ifdef __cplusplus
 }
