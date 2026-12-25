@@ -424,7 +424,7 @@ private:
             }
             sandboxCard_ = RECT{ pad, y, pad + contentW, footerY - S(12) };
             int editTop = sandboxCard_.top + S(34);
-            int editH = std::max(S(56), sandboxCard_.bottom - editTop - S(42));
+            int editH = std::max(S(56), static_cast<int>(sandboxCard_.bottom) - editTop - S(42));
             edtSandbox_ = CreateWindowExW(
                 WS_EX_CLIENTEDGE, L"EDIT", sandboxText.c_str(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL,
