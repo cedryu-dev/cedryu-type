@@ -188,8 +188,14 @@ jobs:
           $manifestDir = "windows\winget\manifests\c\Cedryu\CedryuType\0.5.0"
           if ((Test-Path $manifestDir) -and (Get-Command winget -ErrorAction SilentlyContinue)) {
             Write-Host "==> Running winget validate..."
+            Write-Host "winget version: $(winget --version)"
             winget validate --manifest $manifestDir
-            if ($LASTEXITCODE -ne 0) { throw "winget validate failed ($LASTEXITCODE)" }
+            $vc = $LASTEXITCODE
+            if ($vc -eq -1978335192) {
+              Write-Host "⚠️ winget validate passed with warnings only (0x8A150028)."
+            } elseif ($vc -ne 0) {
+              throw "winget validate failed ($vc)"
+            }
           } else {
             Write-Host "Skipping winget validate (manifest dir or winget CLI not found)."
           }
