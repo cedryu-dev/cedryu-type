@@ -86,25 +86,26 @@ jobs:
           $libDir = "C:\libchewing-out\lib"
           $binDir = "C:\libchewing-out\bin"
           if (-not (Test-Path "$libDir\chewing.lib")) {
-            $altLib = Get-ChildItem -Path$libDir -Filter "*chewing*.lib" | Select-Object -First 1
+            $altLib = Get-ChildItem -Path $libDir -Filter "*chewing*.lib" | Select-Object -First 1
             if (-not $altLib) { throw "找不到 chewing .lib 於 $libDir" }
             Copy-Item $altLib.FullName "$libDir\chewing.lib" -Force
           }
 
-          $dll = Get-ChildItem -Path @($binDir,$libDir) -Filter "*chewing*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $dll = Get-ChildItem -Path @($binDir, $libDir) -Filter "*chewing*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
           $dataDir = "C:\libchewing-out\share\libchewing"
-          if (-not (Test-Path $dataDir)) {$foundData = Get-ChildItem -Path "C:\libchewing-out" -Recurse -Filter "tsi.dat" | Select-Object -First 1
-            if ($foundData) { $dataDir =$foundData.DirectoryName }
+          if (-not (Test-Path $dataDir)) {
+            $foundData = Get-ChildItem -Path "C:\libchewing-out" -Recurse -Filter "tsi.dat" | Select-Object -First 1
+            if ($foundData) { $dataDir = $foundData.DirectoryName }
           }
 
-          "CHEWING_LIB_DIR=$libDir" \vert{} Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "CHEWING_LIB_DIR=$libDir" -Encoding utf8
           if ($dll) {
-            "CHEWING_DLL_PATH=$($dll.FullName)" \vert{} Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            $dll.DirectoryName \vert{} Out-File -FilePath$env:GITHUB_PATH -Append -Encoding utf8
+            Add-Content -Path $env:GITHUB_ENV -Value "CHEWING_DLL_PATH=$($dll.FullName)" -Encoding utf8
+            Add-Content -Path $env:GITHUB_PATH -Value $dll.DirectoryName -Encoding utf8
           }
           if (Test-Path $dataDir) {
-            "CHEWING_DATA_DIR=$dataDir" \vert{} Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "CHEWING_PATH=$dataDir" \vert{} Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Add-Content -Path $env:GITHUB_ENV -Value "CHEWING_DATA_DIR=$dataDir" -Encoding utf8
+            Add-Content -Path $env:GITHUB_ENV -Value "CHEWING_PATH=$dataDir" -Encoding utf8
           }
 
       - name: Run Rust unit tests on Windows
@@ -119,7 +120,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           .\windows\build_windows.ps1
-          if ($env:CHEWING_DATA_DIR -and (Test-Path$env:CHEWING_DATA_DIR)) {
+          if ($env:CHEWING_DATA_DIR -and (Test-Path $env:CHEWING_DATA_DIR)) {
             Copy-Item -Path $env:CHEWING_DATA_DIR -Destination "windows\dist\chewing_data" -Recurse -Force
           }
           Copy-Item "LICENSE" "windows\dist\LICENSE.txt" -Force
@@ -155,5 +156,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag =$env:GITHUB_REF_NAME
+          $tag = $env:GITHUB_REF_NAME
           gh release upload $tag cedryu-type-windows-x64.zip --clobber
