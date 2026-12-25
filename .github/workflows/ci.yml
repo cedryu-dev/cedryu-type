@@ -143,6 +143,50 @@ jobs:
           }
           .\target\cedryu_smoke_test.exe "$PWD\windows\dist\cedryu_core.dll"
 
+      - name: Build Windows Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($req in @("windows\dist\cedryu_tsf.dll", "windows\dist\cedryu_core.dll", "windows\dist\chewing-msvc.dll", "windows\dist\chewing_data")) {
+            if (-not (Test-Path $req)) {
+              throw "Missing required bundle path: $req"
+            }
+          }
+          $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $iscc = if ($isccCmd) { $isccCmd.Source } else { $null }
+          if (-not $iscc) {
+            foreach ($cand in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 7\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $cand) { $iscc = $cand; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            $iscc = if ($isccCmd) { $isccCmd.Source } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          }
+          $verLine = Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $appVer = if ($verLine) { $verLine.Matches[0].Groups[1].Value } else { "0.5.0" }
+          $argsList = @("/Q", "/DAppVersion=$appVer")
+          $zhIsl = Join-Path (Split-Path $iscc -Parent) "Languages\ChineseTraditional.isl"
+          if (Test-Path $zhIsl) {
+            $argsList += "/DHasZhTw=1"
+          }
+          $argsList += "windows\cedryu_type.iss"
+          & $iscc @argsList
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+          Get-Item "windows\installer-out\cedryu-type-setup-x64.exe" | Select-Object Name, Length
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cedryu-type-windows-installer
+          path: windows/installer-out/cedryu-type-setup-x64.exe
+          if-no-files-found: error
       - name: Package Windows bundle
         shell: pwsh
         run: |
