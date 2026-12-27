@@ -626,7 +626,7 @@ private:
         TCITEMW ti{};
         ti.mask = TCIF_TEXT;
         ti.pszText = const_cast<wchar_t *>(title.c_str());
-        TabCtrl_SetItemW(tabCtrl_, 2, &ti);
+        TabCtrl_SetItem(tabCtrl_, 2, &ti);
     }
 
     void persist_update_prefs(bool setAutoCheck, bool autoCheckVal,
