@@ -266,6 +266,15 @@ jobs:
           if ($assets.Count -eq 0) {
             throw "No Windows release assets found to upload."
           }
+          $sumLines = @()
+          foreach ($f in $assets) {
+            $hash = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToUpperInvariant()
+            $leaf = Split-Path -Leaf $f
+            $sumLines += "$hash  $leaf"
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "SHA256SUMS.txt"), (($sumLines -join "`n") + "`n"), $utf8NoBom)
+          $assets += "SHA256SUMS.txt"
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
             $global:LASTEXITCODE = 0

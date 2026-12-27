@@ -52,12 +52,17 @@ try {
         }
 
         Write-Host "==> 編譯 Windows 設定程式 cedryu-settings.exe..."
-        cl.exe /nologo /O2 /MT /std:c++17 /EHsc /utf-8 `
+        $verFlags = @()
+        $issRaw = Get-Content "windows\cedryu_type.iss" -Raw
+        if ($issRaw -match '#define\s+AppVersion\s+"(\d+)\.(\d+)\.(\d+)"') {
+            $verFlags = @("/DCEDRYU_VER_MAJOR=$($Matches[1])", "/DCEDRYU_VER_MINOR=$($Matches[2])", "/DCEDRYU_VER_PATCH=$($Matches[3])")
+        }
+        cl.exe /nologo /O2 /MT /std:c++17 /EHsc /utf-8 @verFlags `
             windows\cedryu_settings.cpp `
             /Fo:target\cedryu_settings.obj `
             /Fe:"$DistDir\cedryu-settings.exe" `
             /link /SUBSYSTEM:WINDOWS `
-            user32.lib gdi32.lib comctl32.lib advapi32.lib shell32.lib ole32.lib
+            user32.lib gdi32.lib comctl32.lib advapi32.lib shell32.lib ole32.lib winhttp.lib bcrypt.lib
         if ($LASTEXITCODE -ne 0) {
             throw "cedryu-settings.exe 編譯失敗 (exit code: $LASTEXITCODE)"
         }

@@ -51,6 +51,10 @@ struct WinConfig {
     bool remember_mode_across_apps = true; // 跨視窗記住中/英狀態
     bool game_fullscreen_english = true;   // 全螢幕遊戲自動切換英文（防吃 WASD）
     bool show_mode_toast = true;        // 切換中/英時顯示圓角毛玻璃浮動提示
+
+    // 自動更新設定（僅 cedryu-settings.exe 使用，cedryu_tsf.dll 絕不聯網）
+    bool auto_check_updates = true;     // 開啟設定視窗時每 24 小時自動檢查更新
+    int64_t last_update_check_unix = 0; // 上次檢查更新的 Unix 秒數
 };
 
 inline std::wstring get_config_dir() {
@@ -105,6 +109,14 @@ inline int parse_int_val(const std::string &v, int fallback, int lo, int hi) {
     if (n < lo) n = lo;
     if (n > hi) n = hi;
     return static_cast<int>(n);
+}
+
+inline int64_t parse_int64_val(const std::string &v, int64_t fallback) {
+    if (v.empty()) return fallback;
+    char *endp = nullptr;
+    long long n = std::strtoll(v.c_str(), &endp, 10);
+    if (endp == v.c_str() || n < 0) return fallback;
+    return static_cast<int64_t>(n);
 }
 
 inline WinConfig load_win_config(const std::wstring &path = get_config_path()) {
@@ -163,6 +175,8 @@ inline WinConfig load_win_config(const std::wstring &path = get_config_path()) {
         else if (key == "RememberModeAcrossApps") cfg.remember_mode_across_apps = parse_bool_val(val, cfg.remember_mode_across_apps);
         else if (key == "GameFullscreenEnglish") cfg.game_fullscreen_english = parse_bool_val(val, cfg.game_fullscreen_english);
         else if (key == "ShowModeToast") cfg.show_mode_toast = parse_bool_val(val, cfg.show_mode_toast);
+        else if (key == "AutoCheckUpdates") cfg.auto_check_updates = parse_bool_val(val, cfg.auto_check_updates);
+        else if (key == "LastUpdateCheckUnix") cfg.last_update_check_unix = parse_int64_val(val, cfg.last_update_check_unix);
     }
     return cfg;
 }
@@ -174,7 +188,7 @@ inline bool save_win_config(const WinConfig &cfg, const std::wstring &path = get
     }
 
     auto bstr = [](bool b) { return b ? "True" : "False"; };
-    char buf[2048]{};
+    char buf[2560]{};
     int len = std::snprintf(
         buf, sizeof(buf),
         "# Cedryu Type Windows 設定檔（由 cedryu-settings.exe 自動維護）\r\n"
@@ -193,7 +207,9 @@ inline bool save_win_config(const WinConfig &cfg, const std::wstring &path = get
         "EnableTypoCorrection=%s\r\n"
         "AutoSwitchEnglish=%s\r\n"
         "AutoSpaceZhEn=%s\r\n"
-        "FeedbackThreshold=%u\r\n",
+        "FeedbackThreshold=%u\r\n"
+        "AutoCheckUpdates=%s\r\n"
+        "LastUpdateCheckUnix=%lld\r\n",
         bstr(cfg.vertical_candidate_list),
         cfg.candidate_page_size,
         cfg.theme_mode,
@@ -209,7 +225,9 @@ inline bool save_win_config(const WinConfig &cfg, const std::wstring &path = get
         bstr(cfg.enable_typo_correction),
         bstr(cfg.auto_switch_english),
         bstr(cfg.auto_space_zh_en),
-        cfg.feedback_threshold);
+        cfg.feedback_threshold,
+        bstr(cfg.auto_check_updates),
+        static_cast<long long>(cfg.last_update_check_unix));
     if (len <= 0) return false;
 
     HANDLE hf = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
