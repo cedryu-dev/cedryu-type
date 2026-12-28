@@ -1,8 +1,12 @@
 // Copyright 2026 Cedryu Type Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * Standalone native Win32 Settings & Interactive Guide GUI for Cedryu Type
- * (cedryu-settings.exe).
+ * Modern native Win32 Settings, Personal Style Profile, Interactive Guide & Updater GUI
+ * for Cedryu Type (cedryu-settings.exe).
+ *   - Windows 11 Fluent-inspired left sidebar navigation + rounded card canvas
+ *   - Double-buffered GDI rendering + owner-drawn rounded buttons (full Dark/Light sync)
+ *   - Per-Monitor DPI v2 scaling
+ *   - Pure WinHTTP + BCrypt SHA-256 updater (never linked into cedryu_tsf.dll)
  */
 #ifndef UNICODE
 #define UNICODE
@@ -21,11 +25,13 @@
 #pragma comment(lib, "comctl32.lib")
 
 #include <windows.h>
+#include <windowsx.h>
 #include <commctrl.h>
 #include <shellapi.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -42,8 +48,6 @@ static constexpr UINT kMsgUpdateDlProgress = WM_APP + 103;
 static constexpr UINT kMsgUpdateDlDone = WM_APP + 104;
 
 enum CtrlId : int {
-    ID_TAB_MAIN = 50,
-
     ID_CB_ORIENTATION = 101,
     ID_CB_THEME = 102,
     ID_CB_PAGESIZE = 103,
@@ -60,6 +64,10 @@ enum CtrlId : int {
     ID_CHK_TYPO = 304,
     ID_CHK_AUTO_ENG = 305,
     ID_CHK_AUTO_SPACE = 306,
+    ID_CHK_SMART_HELPERS = 307,
+    ID_LBL_STYLE_SUMMARY = 310,
+    ID_LBL_STYLE_PRIVACY = 311,
+    ID_BTN_RESET_STYLE = 312,
 
     ID_EDT_SANDBOX = 350,
     ID_BTN_CLEAR_SANDBOX = 351,
@@ -83,14 +91,97 @@ enum CtrlId : int {
 
 struct UiPalette {
     bool dark = false;
-    COLORREF bg = RGB(243, 246, 251);
+    COLORREF bg = RGB(244, 247, 252);
+    COLORREF sidebar = RGB(236, 241, 249);
     COLORREF card = RGB(255, 255, 255);
-    COLORREF border = RGB(214, 222, 235);
+    COLORREF border = RGB(218, 226, 238);
     COLORREF accent = RGB(37, 99, 235);
+    COLORREF accentHover = RGB(29, 78, 216);
+    COLORREF accentSoft = RGB(224, 236, 255);
+    COLORREF navHover = RGB(226, 233, 245);
     COLORREF text = RGB(15, 23, 42);
     COLORREF muted = RGB(100, 116, 139);
-    COLORREF badgeBg = RGB(239, 246, 255);
+    COLORREF badgeBg = RGB(232, 241, 255);
+    COLORREF btnBg = RGB(248, 250, 252);
+    COLORREF btnDown = RGB(226, 232, 240);
+    COLORREF editBg = RGB(255, 255, 255);
 };
+
+UiPalette build_palette(int theme_mode) {
+    UiPalette p{};
+    p.dark = cedryu::win::resolve_dark_mode(theme_mode);
+    if (p.dark) {
+        p.bg = RGB(20, 24, 31);
+        p.sidebar = RGB(25, 30, 40);
+        p.card = RGB(31, 37, 49);
+        p.border = RGB(52, 62, 80);
+        p.accent = RGB(59, 130, 246);
+        p.accentHover = RGB(96, 165, 250);
+        p.accentSoft = RGB(37, 56, 88);
+        p.navHover = RGB(38, 46, 61);
+        p.text = RGB(241, 245, 249);
+        p.muted = RGB(148, 163, 184);
+        p.badgeBg = RGB(36, 54, 84);
+        p.btnBg = RGB(42, 50, 66);
+        p.btnDown = RGB(54, 64, 84);
+        p.editBg = RGB(24, 29, 39);
+    }
+    return p;
+}
+
+void enable_per_monitor_dpi() {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (!u32) return;
+    using FnSetDpiCtx = BOOL(WINAPI *)(DPI_AWARENESS_CONTEXT);
+    auto fn = reinterpret_cast<FnSetDpiCtx>(GetProcAddress(u32, "SetProcessDpiAwarenessContext"));
+    if (fn) {
+        fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        return;
+    }
+    using FnSetDpiAware = BOOL(WINAPI *)();
+    auto fnLegacy = reinterpret_cast<FnSetDpiAware>(GetProcAddress(u32, "SetProcessDPIAware"));
+    if (fnLegacy) fnLegacy();
+}
+
+UINT get_dpi(HWND hwnd) {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (u32 && hwnd) {
+        using FnGetDpi = UINT(WINAPI *)(HWND);
+        auto fn = reinterpret_cast<FnGetDpi>(GetProcAddress(u32, "GetDpiForWindow"));
+        if (fn) {
+            UINT d = fn(hwnd);
+            if (d >= 72 && d <= 480) return d;
+        }
+    }
+    HDC hdc = GetDC(hwnd);
+    UINT d = hdc ? static_cast<UINT>(GetDeviceCaps(hdc, LOGPIXELSX)) : 96;
+    if (hdc) ReleaseDC(hwnd, hdc);
+    return d >= 72 ? d : 96;
+}
+
+void apply_dwm_attrs(HWND hwnd, bool dark) {
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (!dwm) return;
+    using FnSetAttr = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+    auto setAttr = reinterpret_cast<FnSetAttr>(GetProcAddress(dwm, "DwmSetWindowAttribute"));
+    if (setAttr) {
+        BOOL val = dark ? TRUE : FALSE;
+        setAttr(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &val, sizeof(val));
+        setAttr(hwnd, 19 /* Win10 1809 fallback */, &val, sizeof(val));
+        DWORD corner = 2; /* DWMWCP_ROUND */
+        setAttr(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+    }
+    FreeLibrary(dwm);
+}
+
+void set_window_theme_safe(HWND hwnd, const wchar_t *subApp, const wchar_t *subId) {
+    if (!hwnd) return;
+    static HMODULE hUx = LoadLibraryW(L"uxtheme.dll");
+    if (!hUx) return;
+    using FnSetTheme = HRESULT(WINAPI *)(HWND, LPCWSTR, LPCWSTR);
+    static auto fn = reinterpret_cast<FnSetTheme>(GetProcAddress(hUx, "SetWindowTheme"));
+    if (fn) fn(hwnd, subApp, subId);
+}
 
 struct GuideCard {
     const wchar_t *badge;
@@ -98,102 +189,164 @@ struct GuideCard {
     const wchar_t *desc;
 };
 
-static const GuideCard kGuideCards[] = {
-    { L"三語混打", L"免按 Shift 自動辨識注音／英文／日文",
-      L"標準美式鍵盤直接打字：英文單字、日文羅馬字（watashiwagakuseidesu → 私は学生です）與注音自動分流。" },
-    { L"斷詞糾錯", L"漏打一聲與雙向黏連自動拆解",
-      L"快打漏按空白鍵（如 rupwu0、d9g3）或中英黏連（vu.bug、d9api、hellosu）會自動拆開並提供候選。" },
-    { L"自我學習", L"App 感知 ＋ 退格重打無感記憶",
-      L"在 VS Code / Terminal 偏向英文短碼；5 秒內退格刪掉剛送出的詞並改用另一語言重打，會自動記住偏好。" },
-    { L"快捷操作", L"Tab 補全／翻轉、計算機與快速標點",
-      L"打 =128*4 即時算式、today/time 展開；按 Ctrl + , . ; : ? ! ' [ ] 快速標點；方向鍵與 1–9 選字。" },
+static const GuideCard kGuideCards[4] = {
+    {
+        L"免按 Shift",
+        L"中 / 英 / 日三語無縫混打",
+        L"直接連打注音、英文單字或日文羅馬字（如 watashi），並自動拆解 vu.bug、d9api 與漏按一聲的連打詞。"
+    },
+    {
+        L"小助理氣泡",
+        L"一鍵語氣潤飾與剪貼簿工具（Ctrl + /）",
+        L"點選候選列右上角機器人圖示，可展開「常用｜工具｜潤飾｜快捷詞｜符號」5 分頁，100% 離線潤飾文字或清網址追蹤碼。"
+    },
+    {
+        L"遊戲保護",
+        L"全螢幕遊戲自動切換英文、防吃 WASD",
+        L"偵測全螢幕遊戲時自動切英；平時輕按 Shift 可快切中英，並在游標旁顯示圓角毛玻璃提示。"
+    },
+    {
+        L"智慧學習",
+        L"Tab 補全、錯字糾錯與語氣指紋",
+        L"Tab 可補全英文單字與快捷詞，退格重打自動記憶偏好，本機匿名統計語氣指紋絕不存原文。"
+    },
 };
 
-void enable_per_monitor_dpi() {
-    using FnSetDpiCtx = BOOL(WINAPI *)(HANDLE);
-    auto fn = reinterpret_cast<FnSetDpiCtx>(
-        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"));
-    if (fn) {
-        fn(reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4)));
-    }
+struct StyleStatsView {
+    uint32_t total = 0;
+    uint32_t tilde = 0;
+    uint32_t exclaim = 0;
+    uint32_t period = 0;
+    uint32_t bare = 0;
+    uint32_t pO = 0;
+    uint32_t pLa = 0;
+    uint32_t pNe = 0;
+    uint32_t thanks = 0;
+    uint32_t hardwork = 0;
+    uint32_t panguSpaced = 0;
+    uint32_t panguTight = 0;
+};
+
+std::wstring get_style_profile_path() {
+    return cedryu::win::get_config_dir() + L"\\user_style.tsv";
 }
 
-UINT get_dpi(HWND hwnd) {
-    using FnGetDpi = UINT(WINAPI *)(HWND);
-    static auto fn = reinterpret_cast<FnGetDpi>(
-        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-    if (fn && hwnd) {
-        UINT d = fn(hwnd);
-        if (d > 0) return d;
+StyleStatsView load_style_stats() {
+    StyleStatsView st{};
+    std::wstring path = get_style_profile_path();
+    HANDLE hf = CreateFileW(path.c_str(), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return st;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(hf, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 16384) {
+        CloseHandle(hf);
+        return st;
     }
-    HDC hdc = GetDC(hwnd);
-    UINT d = hdc ? static_cast<UINT>(GetDeviceCaps(hdc, LOGPIXELSY)) : 96;
-    if (hdc) ReleaseDC(hwnd, hdc);
-    return d > 0 ? d : 96;
+    std::string raw(static_cast<size_t>(sz.QuadPart), '\0');
+    DWORD got = 0;
+    bool ok = ReadFile(hf, raw.data(), static_cast<DWORD>(raw.size()), &got, nullptr) != FALSE;
+    CloseHandle(hf);
+    if (!ok) return st;
+    raw.resize(got);
+
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t nl = raw.find('\n', pos);
+        std::string line = cedryu::win::trim_ascii(
+            raw.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
+        pos = (nl == std::string::npos) ? raw.size() : nl + 1;
+        size_t tab = line.find('\t');
+        if (tab == std::string::npos) continue;
+        std::string k = cedryu::win::trim_ascii(line.substr(0, tab));
+        uint32_t v = static_cast<uint32_t>(std::strtoul(line.substr(tab + 1).c_str(), nullptr, 10));
+        if (k == "total_zh_sentences") st.total = v;
+        else if (k == "ending_tilde") st.tilde = v;
+        else if (k == "ending_exclaim") st.exclaim = v;
+        else if (k == "ending_period") st.period = v;
+        else if (k == "ending_bare") st.bare = v;
+        else if (k == "particle_o") st.pO = v;
+        else if (k == "particle_la") st.pLa = v;
+        else if (k == "particle_ne") st.pNe = v;
+        else if (k == "polite_thanks") st.thanks = v;
+        else if (k == "polite_hardwork") st.hardwork = v;
+        else if (k == "pangu_spaced") st.panguSpaced = v;
+        else if (k == "pangu_tight") st.panguTight = v;
+    }
+    return st;
 }
 
-bool is_windows_dark_theme() {
-    HKEY hKey = nullptr;
-    if (RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-            0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return false;
+std::wstring summarize_style_stats(const StyleStatsView &st) {
+    if (st.total < 5) {
+        return L"目前累積學習 " + std::to_wstring(st.total) +
+               L" 句（滿 5 句後「模仿我的語氣」將自動套用您的結尾與口癖習慣）。";
     }
-    DWORD val = 1, sz = sizeof(val);
-    LONG r = RegQueryValueExW(hKey, L"AppsUseLightTheme", nullptr, nullptr,
-                              reinterpret_cast<LPBYTE>(&val), &sz);
-    RegCloseKey(hKey);
-    return (r == ERROR_SUCCESS && val == 0);
-}
+    std::wstring endDesc = L"偏好「～」結尾";
+    uint32_t bestEnd = st.tilde;
+    if (st.exclaim > bestEnd) { bestEnd = st.exclaim; endDesc = L"偏好「！」結尾"; }
+    if (st.period > bestEnd) { bestEnd = st.period; endDesc = L"偏好「。」結尾"; }
+    if (st.bare > bestEnd) { endDesc = L"偏好無標點留白"; }
 
-void apply_dwm_attrs(HWND hwnd, bool dark) {
-    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
-    if (!hDwm) return;
-    using FnSetAttr = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
-    auto setAttr = reinterpret_cast<FnSetAttr>(GetProcAddress(hDwm, "DwmSetWindowAttribute"));
-    if (setAttr) {
-        DWORD corner = 2; // DWMWCP_ROUND
-        setAttr(hwnd, 33, &corner, sizeof(corner));
-        BOOL darkBool = dark ? TRUE : FALSE;
-        setAttr(hwnd, 20, &darkBool, sizeof(darkBool)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+    std::wstring out = L"已學習 " + std::to_wstring(st.total) + L" 句 · " + endDesc;
+
+    uint32_t bestP = 0;
+    const wchar_t *pName = nullptr;
+    if (st.pO > bestP) { bestP = st.pO; pName = L"喔"; }
+    if (st.pLa > bestP) { bestP = st.pLa; pName = L"啦"; }
+    if (st.pNe > bestP) { bestP = st.pNe; pName = L"呢"; }
+    if (pName && bestP >= 2 && bestP * 4 >= st.total) {
+        out += std::wstring(L" · 常用「") + pName + L"」";
     }
-    FreeLibrary(hDwm);
+    if (st.hardwork > st.thanks && st.hardwork >= 2) {
+        out += L" · 常說「辛苦了」";
+    } else if (st.thanks >= 2) {
+        out += L" · 常說「感謝」";
+    }
+    if (st.panguSpaced > st.panguTight) {
+        out += L" · 中英留白";
+    }
+    return out;
 }
 
 class SettingsApp {
 public:
-    explicit SettingsApp(HINSTANCE hInst) : hInst_(hInst) {}
-
-    ~SettingsApp() { destroy_gdi(); }
-
-    int run(int nCmdShow, bool startGuide = false) {
-        active_tab_ = startGuide ? 1 : 0;
+    explicit SettingsApp(HINSTANCE hInst) : hInst_(hInst) {
         cfg_ = cedryu::win::load_win_config();
         palette_ = build_palette(cfg_.theme_mode);
-        rebuild_brushes();
+    }
+
+    ~SettingsApp() {
+        free_gdi();
+    }
+
+    int run(int nCmdShow, bool startGuide = false) {
+        active_tab_ = startGuide ? 2 : 0;
 
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = wnd_proc;
         wc.hInstance = hInst_;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-        wc.hbrBackground = bgBrush_;
+        wc.hbrBackground = nullptr;
         wc.lpszClassName = kSettingsWndClass;
-        RegisterClassExW(&wc);
+        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            return 1;
+        }
 
-        UINT screenDpi = get_dpi(nullptr);
-        int winW = MulDiv(620, static_cast<int>(screenDpi), 96);
-        int winH = MulDiv(680, static_cast<int>(screenDpi), 96);
-        int sx = (GetSystemMetrics(SM_CXSCREEN) - winW) / 2;
-        int sy = (GetSystemMetrics(SM_CYSCREEN) - winH) / 2;
+        dpi_ = get_dpi(nullptr);
+        int winW = S(820);
+        int winH = S(640);
+        RECT work{};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        int x = work.left + (static_cast<int>(work.right - work.left) - winW) / 2;
+        int y = work.top + (static_cast<int>(work.bottom - work.top) - winH) / 2;
 
         hwnd_ = CreateWindowExW(
-            0, kSettingsWndClass, L"Cedryu Type 設定與使用教學",
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            std::max(0, sx), std::max(0, sy), winW, winH,
-            nullptr, nullptr, hInst_, this);
+            0, kSettingsWndClass, L"Cedryu Type 設定中心",
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+            x, y, winW, winH, nullptr, nullptr, hInst_, this);
         if (!hwnd_) return 1;
 
         apply_dwm_attrs(hwnd_, palette_.dark);
@@ -211,65 +364,61 @@ public:
     }
 
 private:
-    static UiPalette build_palette(int themeMode) {
-        bool dark = (themeMode == 2) || (themeMode == 0 && is_windows_dark_theme());
-        UiPalette p;
-        p.dark = dark;
-        if (dark) {
-            p.bg = RGB(24, 28, 36);
-            p.card = RGB(35, 41, 52);
-            p.border = RGB(58, 68, 86);
-            p.accent = RGB(96, 165, 250);
-            p.text = RGB(241, 245, 249);
-            p.muted = RGB(148, 163, 184);
-            p.badgeBg = RGB(30, 58, 95);
-        }
-        return p;
+    static constexpr int kNavCount = 4;
+
+    int S(int px) const {
+        return MulDiv(px, static_cast<int>(dpi_), 96);
     }
 
-    int S(int px) const { return MulDiv(px, static_cast<int>(dpi_), 96); }
-
-    void destroy_gdi() {
+    void free_gdi() {
         if (fontTitle_) { DeleteObject(fontTitle_); fontTitle_ = nullptr; }
+        if (fontBrand_) { DeleteObject(fontBrand_); fontBrand_ = nullptr; }
         if (fontSection_) { DeleteObject(fontSection_); fontSection_ = nullptr; }
         if (fontBody_) { DeleteObject(fontBody_); fontBody_ = nullptr; }
         if (fontBadge_) { DeleteObject(fontBadge_); fontBadge_ = nullptr; }
         if (bgBrush_) { DeleteObject(bgBrush_); bgBrush_ = nullptr; }
+        if (sidebarBrush_) { DeleteObject(sidebarBrush_); sidebarBrush_ = nullptr; }
         if (cardBrush_) { DeleteObject(cardBrush_); cardBrush_ = nullptr; }
         if (badgeBrush_) { DeleteObject(badgeBrush_); badgeBrush_ = nullptr; }
+        if (editBrush_) { DeleteObject(editBrush_); editBrush_ = nullptr; }
         if (borderPen_) { DeleteObject(borderPen_); borderPen_ = nullptr; }
     }
 
     void rebuild_brushes() {
         if (bgBrush_) DeleteObject(bgBrush_);
+        if (sidebarBrush_) DeleteObject(sidebarBrush_);
         if (cardBrush_) DeleteObject(cardBrush_);
         if (badgeBrush_) DeleteObject(badgeBrush_);
+        if (editBrush_) DeleteObject(editBrush_);
         if (borderPen_) DeleteObject(borderPen_);
         bgBrush_ = CreateSolidBrush(palette_.bg);
+        sidebarBrush_ = CreateSolidBrush(palette_.sidebar);
         cardBrush_ = CreateSolidBrush(palette_.card);
         badgeBrush_ = CreateSolidBrush(palette_.badgeBg);
+        editBrush_ = CreateSolidBrush(palette_.editBg);
         borderPen_ = CreatePen(PS_SOLID, 1, palette_.border);
     }
 
     void build_fonts() {
         if (fontTitle_) DeleteObject(fontTitle_);
+        if (fontBrand_) DeleteObject(fontBrand_);
         if (fontSection_) DeleteObject(fontSection_);
         if (fontBody_) DeleteObject(fontBody_);
         if (fontBadge_) DeleteObject(fontBadge_);
 
-        const wchar_t *face = L"Microsoft JhengHei UI";
-        fontTitle_ = CreateFontW(-S(18), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
-        fontSection_ = CreateFontW(-S(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
-        fontBody_ = CreateFontW(-S(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
-        fontBadge_ = CreateFontW(-S(10), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+        auto mk = [&](int pt, int weight) -> HFONT {
+            int h = -MulDiv(pt, static_cast<int>(dpi_), 96);
+            return CreateFontW(h, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+                               L"Microsoft JhengHei UI");
+        };
+        fontTitle_ = mk(15, FW_BOLD);
+        fontBrand_ = mk(13, FW_BOLD);
+        fontSection_ = mk(10, FW_SEMIBOLD);
+        fontBody_ = mk(9, FW_NORMAL);
+        fontBadge_ = mk(8, FW_SEMIBOLD);
+        rebuild_brushes();
     }
 
     void destroy_child_controls() {
@@ -278,14 +427,13 @@ private:
             reinterpret_cast<std::vector<HWND> *>(lp)->push_back(h);
             return TRUE;
         }, reinterpret_cast<LPARAM>(&children));
-        for (HWND h : children) {
-            DestroyWindow(h);
-        }
-        tabCtrl_ = nullptr;
+        for (HWND h : children) DestroyWindow(h);
+
         cbOrientation_ = cbTheme_ = cbPageSize_ = chkToast_ = nullptr;
         cbShiftMode_ = chkGameFull_ = chkRememberMode_ = chkDefaultEng_ = nullptr;
         chkQuickPunct_ = chkSmartPunct_ = chkAutoComplete_ = chkTypo_ = nullptr;
-        chkAutoEng_ = chkAutoSpace_ = nullptr;
+        chkAutoEng_ = chkAutoSpace_ = chkSmartHelpers_ = nullptr;
+        lblStyleSummary_ = lblStylePrivacy_ = btnResetStyle_ = nullptr;
         edtSandbox_ = btnClearSandbox_ = nullptr;
         lblCurVer_ = chkAutoCheckUpdate_ = nullptr;
         btnCheckUpdate_ = btnDownloadInstall_ = btnOpenReleases_ = nullptr;
@@ -306,16 +454,21 @@ private:
         HWND hw = CreateWindowExW(0, L"BUTTON", txt,
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                                   x, y, w, h, hwnd_,
-                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst_, nullptr);
+                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                  hInst_, nullptr);
         SendMessageW(hw, WM_SETFONT, reinterpret_cast<WPARAM>(fontBody_), TRUE);
+        if (palette_.dark) {
+            set_window_theme_safe(hw, L"", L"");
+        }
         return hw;
     }
 
     HWND make_combo(int id, int x, int y, int w, std::initializer_list<const wchar_t *> items) {
         HWND hw = CreateWindowExW(0, L"COMBOBOX", L"",
-                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-                                  x, y, w, S(240), hwnd_,
-                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst_, nullptr);
+                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                  x, y, w, S(180), hwnd_,
+                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                  hInst_, nullptr);
         SendMessageW(hw, WM_SETFONT, reinterpret_cast<WPARAM>(fontBody_), TRUE);
         for (const wchar_t *it : items) {
             SendMessageW(hw, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(it));
@@ -323,25 +476,50 @@ private:
         return hw;
     }
 
-    HWND make_button(const wchar_t *txt, int id, int x, int y, int w, int h, bool defBtn = false) {
-        DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | (defBtn ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON);
-        HWND hw = CreateWindowExW(0, L"BUTTON", txt, style, x, y, w, h, hwnd_,
-                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst_, nullptr);
+    HWND make_button(const wchar_t *txt, int id, int x, int y, int w, int h) {
+        HWND hw = CreateWindowExW(0, L"BUTTON", txt,
+                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                  x, y, w, h, hwnd_,
+                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                  hInst_, nullptr);
         SendMessageW(hw, WM_SETFONT, reinterpret_cast<WPARAM>(fontBody_), TRUE);
         return hw;
     }
 
-    void layout_controls() {
-        cedryu::win::WinConfig snapshot = active_tab_ == 0 && cbOrientation_ ? collect_controls() : cfg_;
-        if (active_tab_ == 2 && chkAutoCheckUpdate_) {
+    void snapshot_current_tab() {
+        if (active_tab_ == 0 && cbOrientation_) {
+            cfg_.vertical_candidate_list = (SendMessageW(cbOrientation_, CB_GETCURSEL, 0, 0) != 1);
+            int th = static_cast<int>(SendMessageW(cbTheme_, CB_GETCURSEL, 0, 0));
+            cfg_.theme_mode = std::clamp(th, 0, 2);
+            int ps = static_cast<int>(SendMessageW(cbPageSize_, CB_GETCURSEL, 0, 0));
+            cfg_.candidate_page_size = static_cast<uint32_t>(std::clamp(ps + 5, 5, 9));
+            cfg_.show_mode_toast = (SendMessageW(chkToast_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+
+            int sm = static_cast<int>(SendMessageW(cbShiftMode_, CB_GETCURSEL, 0, 0));
+            cfg_.shift_toggle_mode = std::clamp(sm, 0, 3);
+            cfg_.game_fullscreen_english = (SendMessageW(chkGameFull_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            cfg_.remember_mode_across_apps = (SendMessageW(chkRememberMode_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            cfg_.default_english_mode = (SendMessageW(chkDefaultEng_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        } else if (active_tab_ == 1 && chkQuickPunct_) {
+            cfg_.enable_quick_punctuation = (SendMessageW(chkQuickPunct_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            cfg_.smart_punctuation = (SendMessageW(chkSmartPunct_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            cfg_.enable_autocomplete = (SendMessageW(chkAutoComplete_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            cfg_.enable_typo_correction = (SendMessageW(chkTypo_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            cfg_.auto_switch_english = (SendMessageW(chkAutoEng_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            cfg_.auto_space_zh_en = (SendMessageW(chkAutoSpace_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            cfg_.smart_helpers = (SendMessageW(chkSmartHelpers_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        } else if (active_tab_ == 3 && chkAutoCheckUpdate_) {
             cfg_.auto_check_updates = (SendMessageW(chkAutoCheckUpdate_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            snapshot.auto_check_updates = cfg_.auto_check_updates;
         }
-        std::wstring sandboxText;
+    }
+
+    void layout_controls() {
+        snapshot_current_tab();
+
         if (edtSandbox_) {
             int len = GetWindowTextLengthW(edtSandbox_);
-            sandboxText.resize(static_cast<size_t>(std::max(0, len)));
-            if (len > 0) GetWindowTextW(edtSandbox_, sandboxText.data(), len + 1);
+            sandboxText_.resize(static_cast<size_t>(std::max(0, len)));
+            if (len > 0) GetWindowTextW(edtSandbox_, sandboxText_.data(), len + 1);
         }
 
         destroy_child_controls();
@@ -349,216 +527,203 @@ private:
 
         RECT rc{};
         GetClientRect(hwnd_, &rc);
-        int cw = rc.right - rc.left;
-        int ch = rc.bottom - rc.top;
-        int pad = S(20);
-        int contentW = cw - pad * 2;
+        int cw = static_cast<int>(rc.right - rc.left);
+        int ch = static_cast<int>(rc.bottom - rc.top);
 
-        // 分頁列
-        int tabY = S(76);
-        tabCtrl_ = CreateWindowExW(0, WC_TABCONTROLW, L"",
-                                   WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP,
-                                   pad, tabY, contentW, S(34), hwnd_,
-                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_TAB_MAIN)),
-                                   hInst_, nullptr);
-        SendMessageW(tabCtrl_, WM_SETFONT, reinterpret_cast<WPARAM>(fontSection_), TRUE);
-        TCITEMW ti{};
-        ti.mask = TCIF_TEXT;
-        wchar_t t0[] = L"一般設定";
-        ti.pszText = t0;
-        TabCtrl_InsertItem(tabCtrl_, 0, &ti);
-        wchar_t t1[] = L"使用教學與試打";
-        ti.pszText = t1;
-        TabCtrl_InsertItem(tabCtrl_, 1, &ti);
-        std::wstring t2 = update_tab_title();
-        ti.pszText = const_cast<wchar_t *>(t2.c_str());
-        TabCtrl_InsertItem(tabCtrl_, 2, &ti);
-        TabCtrl_SetCurSel(tabCtrl_, active_tab_);
+        sidebarW_ = S(196);
+        int navPadX = S(14);
+        int navY = S(96);
+        int navH = S(38);
+        int navGap = S(6);
+        for (int i = 0; i < kNavCount; ++i) {
+            navRects_[i] = RECT{ navPadX, navY + i * (navH + navGap),
+                                 sidebarW_ - navPadX, navY + i * (navH + navGap) + navH };
+        }
 
-        int bodyTop = tabY + S(46);
-        int footerY = ch - S(72);
-        int innerPad = S(16);
-        int labelW = S(172);
-        int comboX = pad + innerPad + labelW;
+        // 左側底部快捷按鈕
+        int sideBtnW = sidebarW_ - navPadX * 2;
+        make_button(L"開啟設定資料夾", ID_BTN_OPEN_DIR, navPadX, ch - S(88), sideBtnW, S(30));
+        make_button(L"恢復預設值", ID_BTN_RESET, navPadX, ch - S(50), sideBtnW, S(30));
+
+        // 右側內容區域
+        int pad = S(22);
+        int contentL = sidebarW_ + pad;
+        int contentR = cw - pad;
+        int contentW = std::max(S(320), contentR - contentL);
+        int bodyTop = S(78);
+        int footerY = ch - S(62);
+        int innerPad = S(18);
+        int labelW = S(156);
+        int comboX = contentL + innerPad + labelW;
         int comboW = contentW - innerPad * 2 - labelW;
 
         if (active_tab_ == 0) {
             // 卡片 1：外觀與候選字
-            card1_ = RECT{ pad, bodyTop, pad + contentW, bodyTop + S(168) };
-            int y = card1_.top + S(36);
-            make_label(L"候選字排列方向：", pad + innerPad, y + S(4), labelW, S(22), fontBody_);
+            card1_ = RECT{ contentL, bodyTop, contentR, bodyTop + S(186) };
+            int y = card1_.top + S(40);
+            make_label(L"候選字排列方向", contentL + innerPad, y + S(4), labelW, S(22), fontBody_);
             cbOrientation_ = make_combo(ID_CB_ORIENTATION, comboX, y, comboW,
                                         { L"直式排列（推薦）", L"橫式排列" });
-            y += S(32);
-            make_label(L"色彩主題與毛玻璃：", pad + innerPad, y + S(4), labelW, S(22), fontBody_);
+            y += S(34);
+            make_label(L"視窗外觀主題", contentL + innerPad, y + S(4), labelW, S(22), fontBody_);
             cbTheme_ = make_combo(ID_CB_THEME, comboX, y, comboW,
-                                  { L"跟隨 Windows 系統深淺色", L"淺色圓角毛玻璃", L"深色圓角毛玻璃" });
-            y += S(32);
-            make_label(L"每頁候選字數量：", pad + innerPad, y + S(4), labelW, S(22), fontBody_);
-            cbPageSize_ = make_combo(ID_CB_PAGESIZE, comboX, y, S(128),
-                                     { L"5 個", L"6 個", L"7 個", L"8 個", L"9 個" });
-            y += S(30);
-            chkToast_ = make_check(L"切換中／英模式時顯示圓角浮動提示膠囊", ID_CHK_TOAST,
-                                   pad + innerPad, y, contentW - innerPad * 2, S(24));
+                                  { L"跟隨 Windows 系統主題", L"淺色毛玻璃", L"深色毛玻璃" });
+            y += S(34);
+            make_label(L"每頁候選字數", contentL + innerPad, y + S(4), labelW, S(22), fontBody_);
+            cbPageSize_ = make_combo(ID_CB_PAGESIZE, comboX, y, comboW,
+                                     { L"5 個", L"6 個", L"7 個", L"8 個", L"9 個（預設）" });
+            y += S(36);
+            chkToast_ = make_check(L"切換中／英文模式時顯示圓角毛玻璃浮動提示", ID_CHK_TOAST,
+                                   contentL + innerPad, y, contentW - innerPad * 2, S(22));
 
             // 卡片 2：中英切換與遊戲防吃鍵
-            card2_ = RECT{ pad, card1_.bottom + S(12), pad + contentW, card1_.bottom + S(182) };
-            y = card2_.top + S(36);
-            make_label(L"中／英切換熱鍵：", pad + innerPad, y + S(4), labelW, S(22), fontBody_);
+            card2_ = RECT{ contentL, card1_.bottom + S(14), contentR, footerY - S(16) };
+            y = card2_.top + S(40);
+            make_label(L"Shift 輕按快切", contentL + innerPad, y + S(4), labelW, S(22), fontBody_);
             cbShiftMode_ = make_combo(ID_CB_SHIFT_MODE, comboX, y, comboW,
-                                      { L"停用 Shift 切換（僅用工作列按鈕）",
-                                        L"單按 Shift（左／右皆可）",
-                                        L"僅單按左 Shift",
-                                        L"僅單按右 Shift" });
-            y += S(32);
-            chkGameFull_ = make_check(L"全螢幕遊戲自動切英文（防吃 WASD）", ID_CHK_GAME_FULLSCREEN,
-                                      pad + innerPad, y, contentW - innerPad * 2, S(22));
-            y += S(25);
-            chkRememberMode_ = make_check(L"跨視窗同步中／英狀態", ID_CHK_REMEMBER_MODE,
-                                          pad + innerPad, y, contentW - innerPad * 2, S(22));
-            y += S(25);
-            chkDefaultEng_ = make_check(L"新啟動的應用程式預設為英文模式", ID_CHK_DEFAULT_ENG,
-                                        pad + innerPad, y, contentW - innerPad * 2, S(22));
-
-            // 卡片 3：智慧輸入與標點
-            card3_ = RECT{ pad, card2_.bottom + S(12), pad + contentW, footerY - S(12) };
-            y = card3_.top + S(36);
-            int halfW = (contentW - innerPad * 2 - S(12)) / 2;
-            chkQuickPunct_ = make_check(L"Ctrl + ,/. 快速全形標點", ID_CHK_QUICK_PUNCT,
-                                        pad + innerPad, y, halfW, S(24));
-            chkSmartPunct_ = make_check(L"智慧成對括號與標點", ID_CHK_SMART_PUNCT,
-                                        pad + innerPad + halfW + S(12), y, halfW, S(24));
+                                      { L"停用 Shift 切換", L"左右 Shift 皆可（推薦）",
+                                        L"僅單按左 Shift", L"僅單按右 Shift" });
+            y += S(38);
+            chkGameFull_ = make_check(L"全螢幕遊戲自動切英文（防吃 WASD 方向鍵）", ID_CHK_GAME_FULLSCREEN,
+                                      contentL + innerPad, y, contentW - innerPad * 2, S(24));
             y += S(30);
-            chkAutoComplete_ = make_check(L"智慧詞彙自動補全", ID_CHK_AUTOCOMPLETE,
-                                          pad + innerPad, y, halfW, S(24));
-            chkTypo_ = make_check(L"注音鄰近按鍵容錯糾錯", ID_CHK_TYPO,
-                                  pad + innerPad + halfW + S(12), y, halfW, S(24));
+            chkRememberMode_ = make_check(L"跨視窗同步記住中／英文輸入狀態", ID_CHK_REMEMBER_MODE,
+                                          contentL + innerPad, y, contentW - innerPad * 2, S(24));
             y += S(30);
-            chkAutoEng_ = make_check(L"網址／程式碼智慧切英", ID_CHK_AUTO_ENG,
-                                     pad + innerPad, y, halfW, S(24));
-            chkAutoSpace_ = make_check(L"中英文之間自動加空白", ID_CHK_AUTO_SPACE,
-                                       pad + innerPad + halfW + S(12), y, halfW, S(24));
+            chkDefaultEng_ = make_check(L"新開啟的應用程式預設為英文模式", ID_CHK_DEFAULT_ENG,
+                                        contentL + innerPad, y, contentW - innerPad * 2, S(24));
 
-            populate_controls(snapshot);
+            SendMessageW(cbOrientation_, CB_SETCURSEL, cfg_.vertical_candidate_list ? 0 : 1, 0);
+            SendMessageW(cbTheme_, CB_SETCURSEL, std::clamp(cfg_.theme_mode, 0, 2), 0);
+            SendMessageW(cbPageSize_, CB_SETCURSEL,
+                         std::clamp(static_cast<int>(cfg_.candidate_page_size) - 5, 0, 4), 0);
+            SendMessageW(chkToast_, BM_SETCHECK, cfg_.show_mode_toast ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(cbShiftMode_, CB_SETCURSEL, std::clamp(cfg_.shift_toggle_mode, 0, 3), 0);
+            SendMessageW(chkGameFull_, BM_SETCHECK, cfg_.game_fullscreen_english ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chkRememberMode_, BM_SETCHECK, cfg_.remember_mode_across_apps ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chkDefaultEng_, BM_SETCHECK, cfg_.default_english_mode ? BST_CHECKED : BST_UNCHECKED, 0);
         } else if (active_tab_ == 1) {
-            // 教學分頁：4 張重點卡片 + 互動試打框
-            int cardH = S(66);
+            // 卡片 1：智慧輸入與三語判斷
+            card1_ = RECT{ contentL, bodyTop, contentR, bodyTop + S(216) };
+            int y = card1_.top + S(42);
+            int halfW = (contentW - innerPad * 2 - S(14)) / 2;
+            chkAutoEng_ = make_check(L"免按 Shift 三語自動判斷", ID_CHK_AUTO_ENG,
+                                     contentL + innerPad, y, halfW, S(24));
+            chkAutoComplete_ = make_check(L"Tab 英文自動補全與快捷詞", ID_CHK_AUTOCOMPLETE,
+                                          contentL + innerPad + halfW + S(14), y, halfW, S(24));
+            y += S(34);
+            chkTypo_ = make_check(L"英文拼字鄰近按鍵糾錯", ID_CHK_TYPO,
+                                  contentL + innerPad, y, halfW, S(24));
+            chkSmartPunct_ = make_check(L"中文語境自動全形標點", ID_CHK_SMART_PUNCT,
+                                        contentL + innerPad + halfW + S(14), y, halfW, S(24));
+            y += S(34);
+            chkQuickPunct_ = make_check(L"Ctrl + 符號快速全形標點", ID_CHK_QUICK_PUNCT,
+                                        contentL + innerPad, y, halfW, S(24));
+            chkSmartHelpers_ = make_check(L"智慧日期時間與 = 算式計算", ID_CHK_SMART_HELPERS,
+                                          contentL + innerPad + halfW + S(14), y, halfW, S(24));
+            y += S(34);
+            chkAutoSpace_ = make_check(L"中英混排自動補空白（盤古之白）", ID_CHK_AUTO_SPACE,
+                                       contentL + innerPad, y, contentW - innerPad * 2, S(24));
+
+            SendMessageW(chkAutoEng_, BM_SETCHECK, cfg_.auto_switch_english ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chkAutoComplete_, BM_SETCHECK, cfg_.enable_autocomplete ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chkTypo_, BM_SETCHECK, cfg_.enable_typo_correction ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chkSmartPunct_, BM_SETCHECK, cfg_.smart_punctuation ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chkQuickPunct_, BM_SETCHECK, cfg_.enable_quick_punctuation ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chkSmartHelpers_, BM_SETCHECK, cfg_.smart_helpers ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chkAutoSpace_, BM_SETCHECK, cfg_.auto_space_zh_en ? BST_CHECKED : BST_UNCHECKED, 0);
+
+            // 卡片 2：個人語氣指紋（小助理「潤飾」分頁使用）
+            card2_ = RECT{ contentL, card1_.bottom + S(14), contentR, footerY - S(16) };
+            StyleStatsView st = load_style_stats();
+            std::wstring summary = summarize_style_stats(st);
+            int sy = card2_.top + S(42);
+            lblStyleSummary_ = make_label(summary.c_str(), contentL + innerPad, sy,
+                                          contentW - innerPad * 2, S(44), fontSection_, ID_LBL_STYLE_SUMMARY);
+            sy += S(50);
+            lblStylePrivacy_ = make_label(
+                L"使用方式：先複製一段文字 → 按 Ctrl + /（或點候選列小機器人）→ 切換「潤飾」分頁選擇風格。\n"
+                L"隱私保證：本機僅記錄標點與語氣詞次數於 user_style.tsv，絕不保存您的原文，亦不上傳雲端。",
+                contentL + innerPad, sy, contentW - innerPad * 2, S(46), fontBody_, ID_LBL_STYLE_PRIVACY);
+            btnResetStyle_ = make_button(L"重置個人語氣學習", ID_BTN_RESET_STYLE,
+                                         contentL + innerPad, card2_.bottom - S(42), S(142), S(28));
+        } else if (active_tab_ == 2) {
+            // 教學與試打分頁
+            int cardH = S(68);
             int gap = S(8);
             int y = bodyTop;
             for (int i = 0; i < 4; ++i) {
-                guideRects_[i] = RECT{ pad, y, pad + contentW, y + cardH };
+                guideRects_[i] = RECT{ contentL, y, contentR, y + cardH };
                 y += cardH + gap;
             }
-            sandboxCard_ = RECT{ pad, y, pad + contentW, footerY - S(12) };
-            int editTop = sandboxCard_.top + S(34);
-            int editH = std::max(S(56), static_cast<int>(sandboxCard_.bottom) - editTop - S(42));
+            sandboxCard_ = RECT{ contentL, y, contentR, footerY - S(16) };
+            int editTop = sandboxCard_.top + S(36);
+            int editH = std::max(S(64), static_cast<int>(sandboxCard_.bottom) - editTop - S(42));
             edtSandbox_ = CreateWindowExW(
-                WS_EX_CLIENTEDGE, L"EDIT", sandboxText.c_str(),
+                WS_EX_CLIENTEDGE, L"EDIT", sandboxText_.c_str(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL,
-                pad + innerPad, editTop, contentW - innerPad * 2, editH, hwnd_,
+                contentL + innerPad, editTop, contentW - innerPad * 2, editH, hwnd_,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_EDT_SANDBOX)), hInst_, nullptr);
             SendMessageW(edtSandbox_, WM_SETFONT, reinterpret_cast<WPARAM>(fontBody_), TRUE);
             btnClearSandbox_ = make_button(L"清空試打區", ID_BTN_CLEAR_SANDBOX,
-                                           pad + contentW - innerPad - S(104),
+                                           contentR - innerPad - S(104),
                                            sandboxCard_.bottom - S(34), S(104), S(26));
         } else {
             // 更新與關於分頁
-            updateCard_ = RECT{ pad, bodyTop, pad + contentW, bodyTop + S(196) };
+            updateCard_ = RECT{ contentL, bodyTop, contentR, bodyTop + S(202) };
             int innerW = contentW - innerPad * 2;
-            int y = updateCard_.top + S(36);
-            lblCurVer_ = make_label(L"", pad + innerPad, y, innerW, S(22), fontSection_, ID_LBL_CUR_VER);
-            y += S(26);
+            int y = updateCard_.top + S(40);
+            lblCurVer_ = make_label(L"", contentL + innerPad, y, innerW, S(22), fontSection_, ID_LBL_CUR_VER);
+            y += S(28);
             chkAutoCheckUpdate_ = make_check(
                 L"開啟設定視窗時自動檢查更新（每 24 小時最多一次，純 HTTPS、零遙測）",
-                ID_CHK_AUTO_CHECK_UPDATE, pad + innerPad, y, innerW, S(24));
+                ID_CHK_AUTO_CHECK_UPDATE, contentL + innerPad, y, innerW, S(24));
             SendMessageW(chkAutoCheckUpdate_, BM_SETCHECK,
-                         snapshot.auto_check_updates ? BST_CHECKED : BST_UNCHECKED, 0);
-            y += S(32);
+                         cfg_.auto_check_updates ? BST_CHECKED : BST_UNCHECKED, 0);
+            y += S(34);
             btnCheckUpdate_ = make_button(L"立即檢查更新", ID_BTN_CHECK_UPDATE,
-                                          pad + innerPad, y, S(124), S(30));
+                                          contentL + innerPad, y, S(122), S(30));
             btnDownloadInstall_ = make_button(L"下載並安裝更新", ID_BTN_DOWNLOAD_INSTALL,
-                                              pad + innerPad + S(132), y, S(142), S(30));
+                                              contentL + innerPad + S(130), y, S(138), S(30));
             btnOpenReleases_ = make_button(L"前往 Release 頁面", ID_BTN_OPEN_RELEASES,
-                                           pad + innerPad + S(282), y, S(138), S(30));
+                                           contentL + innerPad + S(276), y, S(136), S(30));
             y += S(40);
             progUpdate_ = CreateWindowExW(
                 0, PROGRESS_CLASSW, L"", WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-                pad + innerPad, y, innerW, S(16), hwnd_,
+                contentL + innerPad, y, innerW, S(14), hwnd_,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_PROG_UPDATE)), hInst_, nullptr);
             SendMessageW(progUpdate_, PBM_SETRANGE32, 0, 100);
-            y += S(24);
-            lblUpdateDetail_ = make_label(L"", pad + innerPad, y, innerW, S(22), fontBody_, ID_LBL_UPDATE_DETAIL);
+            y += S(22);
+            lblUpdateDetail_ = make_label(L"", contentL + innerPad, y, innerW, S(22), fontBody_, ID_LBL_UPDATE_DETAIL);
 
-            notesCard_ = RECT{ pad, updateCard_.bottom + S(12), pad + contentW, footerY - S(12) };
-            int notesTop = notesCard_.top + S(34);
-            int notesH = std::max(S(72), static_cast<int>(notesCard_.bottom) - notesTop - S(38));
+            notesCard_ = RECT{ contentL, updateCard_.bottom + S(14), contentR, footerY - S(16) };
+            int notesTop = notesCard_.top + S(36);
+            int notesH = std::max(S(76), static_cast<int>(notesCard_.bottom) - notesTop - S(38));
             edtReleaseNotes_ = CreateWindowExW(
                 WS_EX_CLIENTEDGE, L"EDIT", L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
-                pad + innerPad, notesTop, innerW, notesH, hwnd_,
+                contentL + innerPad, notesTop, innerW, notesH, hwnd_,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_EDT_RELEASE_NOTES)), hInst_, nullptr);
             SendMessageW(edtReleaseNotes_, WM_SETFONT, reinterpret_cast<WPARAM>(fontBody_), TRUE);
             lblAboutInfo_ = make_label(
-                L"GPL-3.0 開源授權 · 純 Rust 核心 + 原生 Win32 TSF · Winget：winget upgrade Cedryu.CedryuType",
-                pad + innerPad, notesCard_.bottom - S(28), innerW, S(20), fontBody_, ID_LBL_ABOUT_INFO);
+                L"GPL-3.0 開源 · 純 Rust 核心 + 原生 Win32 TSF · Winget：winget upgrade Cedryu.CedryuType",
+                contentL + innerPad, notesCard_.bottom - S(28), innerW, S(20), fontBody_, ID_LBL_ABOUT_INFO);
             refresh_update_ui();
         }
 
-        // 狀態列與底部按鈕
-        lblStatus_ = make_label(
-            statusText_.empty() ? L"提示：可切換至「使用教學與試打」分頁即時測試三語混打。" : statusText_.c_str(),
-            pad, footerY - S(22), contentW, S(18), fontBody_, ID_LBL_STATUS);
-
+        // 右側底部操作列（狀態文字 + 套用 + 儲存並關閉）
+        int btnApplyW = S(82);
+        int btnSaveW = S(106);
         int btnH = S(32);
-        make_button(L"恢復預設值", ID_BTN_RESET, pad, footerY + S(4), S(104), btnH);
-        make_button(L"設定資料夾", ID_BTN_OPEN_DIR, pad + S(112), footerY + S(4), S(104), btnH);
-        make_button(L"套用", ID_BTN_APPLY, cw - pad - S(198), footerY + S(4), S(86), btnH);
-        make_button(L"儲存並關閉", ID_BTN_SAVE_CLOSE, cw - pad - S(104), footerY + S(4), S(104), btnH, true);
+        int btnY = footerY + S(12);
+        int statusW = std::max(S(120), contentW - btnApplyW - btnSaveW - S(22));
+        lblStatus_ = make_label(
+            statusText_.empty() ? L"儲存後將即時套用至所有已開啟視窗。" : statusText_.c_str(),
+            contentL, btnY + S(6), statusW, S(22), fontBody_, ID_LBL_STATUS);
+        make_button(L"套用", ID_BTN_APPLY, contentR - btnSaveW - S(10) - btnApplyW, btnY, btnApplyW, btnH);
+        make_button(L"儲存並關閉", ID_BTN_SAVE_CLOSE, contentR - btnSaveW, btnY, btnSaveW, btnH);
 
-        InvalidateRect(hwnd_, nullptr, TRUE);
-    }
-
-    void populate_controls(const cedryu::win::WinConfig &c) {
-        SendMessageW(cbOrientation_, CB_SETCURSEL, c.vertical_candidate_list ? 0 : 1, 0);
-        SendMessageW(cbTheme_, CB_SETCURSEL, std::clamp(c.theme_mode, 0, 2), 0);
-        SendMessageW(cbPageSize_, CB_SETCURSEL,
-                     std::clamp(static_cast<int>(c.candidate_page_size) - 5, 0, 4), 0);
-        SendMessageW(chkToast_, BM_SETCHECK, c.show_mode_toast ? BST_CHECKED : BST_UNCHECKED, 0);
-
-        SendMessageW(cbShiftMode_, CB_SETCURSEL, std::clamp(c.shift_toggle_mode, 0, 3), 0);
-        SendMessageW(chkGameFull_, BM_SETCHECK, c.game_fullscreen_english ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(chkRememberMode_, BM_SETCHECK, c.remember_mode_across_apps ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(chkDefaultEng_, BM_SETCHECK, c.default_english_mode ? BST_CHECKED : BST_UNCHECKED, 0);
-
-        SendMessageW(chkQuickPunct_, BM_SETCHECK, c.enable_quick_punctuation ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(chkSmartPunct_, BM_SETCHECK, c.smart_punctuation ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(chkAutoComplete_, BM_SETCHECK, c.enable_autocomplete ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(chkTypo_, BM_SETCHECK, c.enable_typo_correction ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(chkAutoEng_, BM_SETCHECK, c.auto_switch_english ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(chkAutoSpace_, BM_SETCHECK, c.auto_space_zh_en ? BST_CHECKED : BST_UNCHECKED, 0);
-    }
-
-    cedryu::win::WinConfig collect_controls() const {
-        cedryu::win::WinConfig c = cfg_;
-        if (!cbOrientation_) return c;
-        c.vertical_candidate_list = (SendMessageW(cbOrientation_, CB_GETCURSEL, 0, 0) != 1);
-        c.theme_mode = std::clamp(static_cast<int>(SendMessageW(cbTheme_, CB_GETCURSEL, 0, 0)), 0, 2);
-        c.candidate_page_size = static_cast<uint32_t>(
-            std::clamp(static_cast<int>(SendMessageW(cbPageSize_, CB_GETCURSEL, 0, 0)) + 5, 5, 9));
-        c.show_mode_toast = (SendMessageW(chkToast_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-
-        c.shift_toggle_mode = std::clamp(static_cast<int>(SendMessageW(cbShiftMode_, CB_GETCURSEL, 0, 0)), 0, 3);
-        c.game_fullscreen_english = (SendMessageW(chkGameFull_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        c.remember_mode_across_apps = (SendMessageW(chkRememberMode_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        c.default_english_mode = (SendMessageW(chkDefaultEng_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-
-        c.enable_quick_punctuation = (SendMessageW(chkQuickPunct_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        c.smart_punctuation = (SendMessageW(chkSmartPunct_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        c.enable_autocomplete = (SendMessageW(chkAutoComplete_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        c.enable_typo_correction = (SendMessageW(chkTypo_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        c.auto_switch_english = (SendMessageW(chkAutoEng_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        c.auto_space_zh_en = (SendMessageW(chkAutoSpace_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        return c;
+        InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
     void set_status(const wchar_t *msg) {
@@ -567,38 +732,23 @@ private:
     }
 
     bool save_and_notify() {
-        if (active_tab_ == 0 && cbOrientation_) {
-            cfg_ = collect_controls();
-        } else if (active_tab_ == 2 && chkAutoCheckUpdate_) {
-            cfg_.auto_check_updates = (SendMessageW(chkAutoCheckUpdate_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        }
+        snapshot_current_tab();
         if (!cedryu::win::save_win_config(cfg_)) {
             set_status(L"儲存失敗：無法寫入 %APPDATA%\\CedryuType\\config.ini");
             return false;
         }
         shared_.bump_config_gen();
+        bool prevDark = palette_.dark;
         palette_ = build_palette(cfg_.theme_mode);
-        rebuild_brushes();
         apply_dwm_attrs(hwnd_, palette_.dark);
-        set_status(L"已儲存並即時同步至所有開啟中的視窗！");
-        layout_controls();
-        return true;
-    }
-
-    void draw_card(HDC hdc, const RECT &r, const wchar_t *title) const {
-        HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, borderPen_));
-        HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, cardBrush_));
-        RoundRect(hdc, r.left, r.top, r.right, r.bottom, S(10), S(10));
-        SelectObject(hdc, oldBrush);
-        SelectObject(hdc, oldPen);
-
-        if (title) {
-            HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, fontSection_));
-            SetTextColor(hdc, palette_.accent);
-            RECT tr{ r.left + S(14), r.top + S(8), r.right - S(14), r.top + S(30) };
-            DrawTextW(hdc, title, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            SelectObject(hdc, oldFont);
+        if (prevDark != palette_.dark) {
+            layout_controls();
+        } else {
+            rebuild_brushes();
+            InvalidateRect(hwnd_, nullptr, FALSE);
         }
+        set_status(L"已儲存設定並即時同步至所有輸入視窗。");
+        return true;
     }
 
     static std::wstring format_bytes(uint64_t bytes) {
@@ -611,22 +761,6 @@ private:
             std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
         }
         return cedryu::updater::utf8_to_wide(buf);
-    }
-
-    std::wstring update_tab_title() const {
-        if (latestCheck_.ok && latestCheck_.update_available) {
-            return L"更新與關於 (新版)";
-        }
-        return L"更新與關於";
-    }
-
-    void sync_tab2_title() {
-        if (!tabCtrl_) return;
-        std::wstring title = update_tab_title();
-        TCITEMW ti{};
-        ti.mask = TCIF_TEXT;
-        ti.pszText = const_cast<wchar_t *>(title.c_str());
-        TabCtrl_SetItem(tabCtrl_, 2, &ti);
     }
 
     void persist_update_prefs(bool setAutoCheck, bool autoCheckVal,
@@ -644,7 +778,7 @@ private:
     }
 
     void refresh_update_ui() {
-        if (active_tab_ != 2 || !lblCurVer_) return;
+        if (active_tab_ != 3 || !lblCurVer_) return;
 
         std::wstring curStr = cedryu::updater::format_version(cedryu::updater::current_version());
         std::wstring stateStr;
@@ -701,7 +835,7 @@ private:
                 notesStr = L"目前安裝的 " + curStr + L" 已是最新正式版本。\r\n\r\n"
                            L"安全性說明：\r\n"
                            L"• 僅本設定視窗會連線至 GitHub API，cedryu_tsf.dll 永遠不會聯網。\r\n"
-                           L"• 若偏好由套件管理員升級，也可執行：winget upgrade Cedryu.CedryuType";
+                           L"• 亦可由套件管理員升級：winget upgrade Cedryu.CedryuType";
             }
         } else {
             SendMessageW(progUpdate_, PBM_SETPOS, 0, 0);
@@ -744,6 +878,8 @@ private:
                 SetWindowTextW(btnDownloadInstall_, L"下載並安裝更新");
             }
         }
+        InvalidateRect(btnCheckUpdate_, nullptr, FALSE);
+        InvalidateRect(btnDownloadInstall_, nullptr, FALSE);
     }
 
     void launch_verified_installer() {
@@ -774,16 +910,16 @@ private:
             downloadedExePath_.clear();
             downloadedSha256_.clear();
             persist_update_prefs(false, false, true, cedryu::updater::current_unix_seconds());
-            sync_tab2_title();
             if (res.update_available) {
                 std::wstring msg = L"發現新版本 " + cedryu::updater::format_version(res.latest_ver) +
-                                   L"，可於「更新與關於」分頁下載並安裝。";
+                                   L"，可至左側「更新與關於」下載安裝。";
                 set_status(msg.c_str());
             } else if (!res.silent) {
                 std::wstring msg = L"目前已是最新版本（" +
                                    cedryu::updater::format_version(cedryu::updater::current_version()) + L"）。";
                 set_status(msg.c_str());
             }
+            InvalidateRect(hwnd_, nullptr, FALSE);
         } else if (!res.silent) {
             lastUpdateError_ = res.error.empty() ? L"檢查更新失敗。" : res.error;
             set_status((L"檢查更新失敗：" + lastUpdateError_).c_str());
@@ -792,7 +928,7 @@ private:
     }
 
     void on_update_dl_progress() {
-        if (active_tab_ != 2 || !progUpdate_) return;
+        if (active_tab_ != 3 || !progUpdate_) return;
         uint64_t done = 0, total = 0;
         updater_.get_progress(done, total);
         if (total > 0) {
@@ -834,50 +970,228 @@ private:
         }
     }
 
+    void draw_card(HDC hdc, const RECT &r, const wchar_t *title) {
+        HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, borderPen_));
+        HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, cardBrush_));
+        RoundRect(hdc, r.left, r.top, r.right, r.bottom, S(12), S(12));
+        SelectObject(hdc, oldBrush);
+        SelectObject(hdc, oldPen);
+
+        if (title && title[0] != L'\0') {
+            HFONT oldF = static_cast<HFONT>(SelectObject(hdc, fontSection_));
+            SetTextColor(hdc, palette_.text);
+            RECT tRc{ r.left + S(18), r.top + S(10), r.right - S(16), r.top + S(32) };
+            DrawTextW(hdc, title, -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(hdc, oldF);
+        }
+    }
+
+    void draw_owner_button(const DRAWITEMSTRUCT *dis) {
+        if (!dis) return;
+        HDC hdc = dis->hDC;
+        RECT rc = dis->rcItem;
+        int id = static_cast<int>(dis->CtlID);
+        bool primary = (id == ID_BTN_SAVE_CLOSE ||
+                        (id == ID_BTN_DOWNLOAD_INSTALL && !(dis->itemState & ODS_DISABLED)));
+        bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+        bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+        bool focused = (dis->itemState & ODS_FOCUS) != 0;
+
+        // 先鋪母背景色避免圓角外緣殘影
+        bool inSidebar = (id == ID_BTN_OPEN_DIR || id == ID_BTN_RESET);
+        bool inFooter = (id == ID_BTN_APPLY || id == ID_BTN_SAVE_CLOSE);
+        FillRect(hdc, &rc, inSidebar ? sidebarBrush_ : (inFooter ? bgBrush_ : cardBrush_));
+
+        COLORREF fillCol = palette_.btnBg;
+        COLORREF borderCol = palette_.border;
+        COLORREF textCol = palette_.text;
+        if (disabled) {
+            fillCol = palette_.dark ? RGB(36, 42, 54) : RGB(238, 242, 248);
+            borderCol = palette_.border;
+            textCol = palette_.muted;
+        } else if (primary) {
+            fillCol = pressed ? palette_.accentHover : palette_.accent;
+            borderCol = fillCol;
+            textCol = RGB(255, 255, 255);
+        } else if (pressed) {
+            fillCol = palette_.btnDown;
+        } else if (focused) {
+            borderCol = palette_.accent;
+        }
+
+        HPEN pen = CreatePen(PS_SOLID, 1, borderCol);
+        HBRUSH br = CreateSolidBrush(fillCol);
+        HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
+        HBRUSH oldBr = static_cast<HBRUSH>(SelectObject(hdc, br));
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, S(8), S(8));
+        SelectObject(hdc, oldBr);
+        SelectObject(hdc, oldPen);
+        DeleteObject(br);
+        DeleteObject(pen);
+
+        wchar_t text[128]{};
+        GetWindowTextW(dis->hwndItem, text, static_cast<int>(std::size(text)));
+        SetBkMode(hdc, TRANSPARENT);
+        HFONT oldF = static_cast<HFONT>(SelectObject(hdc, primary ? fontSection_ : fontBody_));
+        SetTextColor(hdc, textCol);
+        DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(hdc, oldF);
+    }
+
+    int hit_test_nav(POINT pt) const {
+        for (int i = 0; i < kNavCount; ++i) {
+            if (PtInRect(&navRects_[i], pt)) return i;
+        }
+        return -1;
+    }
+
     void on_paint(HWND hwnd) {
         PAINTSTRUCT ps{};
-        HDC hdc = BeginPaint(hwnd, &ps);
+        HDC screenDc = BeginPaint(hwnd, &ps);
         RECT rc{};
         GetClientRect(hwnd, &rc);
+        int cw = static_cast<int>(rc.right - rc.left);
+        int ch = static_cast<int>(rc.bottom - rc.top);
+        if (cw <= 0 || ch <= 0) {
+            EndPaint(hwnd, &ps);
+            return;
+        }
 
+        HDC hdc = CreateCompatibleDC(screenDc);
+        HBITMAP bmp = CreateCompatibleBitmap(screenDc, cw, ch);
+        HBITMAP oldBmp = static_cast<HBITMAP>(SelectObject(hdc, bmp));
+
+        // 1) 主畫布底色＋左側導覽列背景＋1px 垂直分隔線
         FillRect(hdc, &rc, bgBrush_);
-
-        // 頂部橫幅
-        RECT banner{ 0, 0, rc.right, S(66) };
-        FillRect(hdc, &banner, cardBrush_);
-        RECT accentBar{ 0, S(63), rc.right, S(66) };
-        HBRUSH accBrush = CreateSolidBrush(palette_.accent);
-        FillRect(hdc, &accentBar, accBrush);
-        DeleteObject(accBrush);
+        RECT sideRc{ 0, 0, sidebarW_, ch };
+        FillRect(hdc, &sideRc, sidebarBrush_);
+        HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, borderPen_));
+        MoveToEx(hdc, sidebarW_ - 1, 0, nullptr);
+        LineTo(hdc, sidebarW_ - 1, ch);
+        SelectObject(hdc, oldPen);
 
         SetBkMode(hdc, TRANSPARENT);
-        HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, fontTitle_));
+        HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, fontBrand_));
+
+        // 2) 左側品牌標頭＋版本膠囊
         SetTextColor(hdc, palette_.text);
-        RECT titleRc{ S(20), S(9), rc.right - S(20), S(37) };
-        DrawTextW(hdc, L"Cedryu Type 設定與使用教學", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT brandRc{ S(18), S(18), sidebarW_ - S(14), S(42) };
+        DrawTextW(hdc, L"Cedryu Type", -1, &brandRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        std::wstring verStr = cedryu::updater::format_version(cedryu::updater::current_version());
+        RECT verBadge{ S(18), S(46), S(74), S(66) };
+        HPEN pOld = static_cast<HPEN>(SelectObject(hdc, borderPen_));
+        HBRUSH bOld = static_cast<HBRUSH>(SelectObject(hdc, badgeBrush_));
+        RoundRect(hdc, verBadge.left, verBadge.top, verBadge.right, verBadge.bottom, S(6), S(6));
+        SelectObject(hdc, bOld);
+        SelectObject(hdc, pOld);
+        SelectObject(hdc, fontBadge_);
+        SetTextColor(hdc, palette_.accent);
+        DrawTextW(hdc, verStr.c_str(), -1, &verBadge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         SelectObject(hdc, fontBody_);
         SetTextColor(hdc, palette_.muted);
-        RECT subRc{ S(20), S(37), rc.right - S(20), S(59) };
-        DrawTextW(hdc, L"Per-Monitor DPI v2 高畫質介面 · 儲存後即時套用至所有視窗", -1, &subRc,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT subBrandRc{ S(80), S(46), sidebarW_ - S(10), S(66) };
+        DrawTextW(hdc, L"離線三語輸入", -1, &subBrandRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
+        // 3) 左側 4 項導覽膠囊
+        static const wchar_t *kNavLabels[kNavCount] = {
+            L"一般與外觀",
+            L"智慧與語氣",
+            L"教學與試打",
+            L"更新與關於",
+        };
+        for (int i = 0; i < kNavCount; ++i) {
+            const RECT &nr = navRects_[i];
+            bool active = (i == active_tab_);
+            bool hov = (i == hover_nav_);
+            if (active || hov) {
+                HBRUSH nb = CreateSolidBrush(active ? palette_.accentSoft : palette_.navHover);
+                HPEN np = CreatePen(PS_SOLID, 1, active ? palette_.accentSoft : palette_.navHover);
+                HBRUSH ob = static_cast<HBRUSH>(SelectObject(hdc, nb));
+                HPEN op = static_cast<HPEN>(SelectObject(hdc, np));
+                RoundRect(hdc, nr.left, nr.top, nr.right, nr.bottom, S(8), S(8));
+                SelectObject(hdc, op);
+                SelectObject(hdc, ob);
+                DeleteObject(nb);
+                DeleteObject(np);
+            }
+            if (active) {
+                HBRUSH ab = CreateSolidBrush(palette_.accent);
+                HPEN ap = CreatePen(PS_SOLID, 1, palette_.accent);
+                HBRUSH ob = static_cast<HBRUSH>(SelectObject(hdc, ab));
+                HPEN op = static_cast<HPEN>(SelectObject(hdc, ap));
+                RoundRect(hdc, nr.left + S(4), nr.top + S(9), nr.left + S(8), nr.bottom - S(9), S(4), S(4));
+                SelectObject(hdc, op);
+                SelectObject(hdc, ob);
+                DeleteObject(ab);
+                DeleteObject(ap);
+            }
+            SelectObject(hdc, active ? fontSection_ : fontBody_);
+            SetTextColor(hdc, active ? palette_.accent : palette_.text);
+            RECT tRc{ nr.left + S(18), nr.top, nr.right - S(22), nr.bottom };
+            DrawTextW(hdc, kNavLabels[i], -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            // 若偵測到新版，於「更新與關於」右側畫提示藍點
+            if (i == 3 && latestCheck_.ok && latestCheck_.update_available) {
+                int dotS = S(8);
+                int cx = nr.right - S(14);
+                int cy = (nr.top + nr.bottom) / 2;
+                HBRUSH db = CreateSolidBrush(palette_.accent);
+                HPEN dp = CreatePen(PS_SOLID, 1, palette_.accent);
+                HBRUSH ob = static_cast<HBRUSH>(SelectObject(hdc, db));
+                HPEN op = static_cast<HPEN>(SelectObject(hdc, dp));
+                Ellipse(hdc, cx - dotS / 2, cy - dotS / 2, cx + dotS / 2, cy + dotS / 2);
+                SelectObject(hdc, op);
+                SelectObject(hdc, ob);
+                DeleteObject(db);
+                DeleteObject(dp);
+            }
+        }
+
+        // 4) 右側頁面主標＋副標
+        static const wchar_t *kPageTitles[kNavCount] = {
+            L"一般與外觀設定",
+            L"智慧輸入與個人語氣",
+            L"使用教學與互動試打",
+            L"軟體更新與關於",
+        };
+        static const wchar_t *kPageSubs[kNavCount] = {
+            L"調整候選字外觀、深淺色主題、Shift 快切與全螢幕遊戲保護",
+            L"管理三語判斷輔助、標點工具與本機匿名語氣指紋",
+            L"快速認識核心手勢並於下方練習區直接試打體驗",
+            L"透過純 HTTPS 與 BCrypt SHA-256 驗證安全升級最新版本",
+        };
+        int contentL = sidebarW_ + S(22);
+        SelectObject(hdc, fontTitle_);
+        SetTextColor(hdc, palette_.text);
+        RECT pTitleRc{ contentL, S(14), cw - S(20), S(42) };
+        DrawTextW(hdc, kPageTitles[active_tab_], -1, &pTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        SelectObject(hdc, fontBody_);
+        SetTextColor(hdc, palette_.muted);
+        RECT pSubRc{ contentL, S(42), cw - S(20), S(64) };
+        DrawTextW(hdc, kPageSubs[active_tab_], -1, &pSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        // 5) 繪製目前分頁卡片
         if (active_tab_ == 0) {
             draw_card(hdc, card1_, L"外觀與候選字介面");
             draw_card(hdc, card2_, L"中英切換與遊戲防吃鍵（WASD 保護）");
-            draw_card(hdc, card3_, L"智慧輸入與快速標點輔助");
         } else if (active_tab_ == 1) {
+            draw_card(hdc, card1_, L"智慧輸入與標點輔助");
+            draw_card(hdc, card2_, L"個人語氣指紋（小助理「潤飾」分頁）");
+        } else if (active_tab_ == 2) {
             for (int i = 0; i < 4; ++i) {
                 const RECT &r = guideRects_[i];
                 const GuideCard &g = kGuideCards[i];
                 draw_card(hdc, r, nullptr);
 
-                RECT badgeRc{ r.left + S(12), r.top + S(12), r.left + S(88), r.top + S(34) };
-                HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, borderPen_));
-                HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, badgeBrush_));
+                RECT badgeRc{ r.left + S(14), r.top + S(12), r.left + S(92), r.top + S(32) };
+                HPEN op = static_cast<HPEN>(SelectObject(hdc, borderPen_));
+                HBRUSH ob = static_cast<HBRUSH>(SelectObject(hdc, badgeBrush_));
                 RoundRect(hdc, badgeRc.left, badgeRc.top, badgeRc.right, badgeRc.bottom, S(6), S(6));
-                SelectObject(hdc, oldBrush);
-                SelectObject(hdc, oldPen);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
 
                 SelectObject(hdc, fontBadge_);
                 SetTextColor(hdc, palette_.accent);
@@ -885,12 +1199,12 @@ private:
 
                 SelectObject(hdc, fontSection_);
                 SetTextColor(hdc, palette_.text);
-                RECT grTitle{ r.left + S(98), r.top + S(10), r.right - S(14), r.top + S(32) };
+                RECT grTitle{ r.left + S(102), r.top + S(10), r.right - S(14), r.top + S(32) };
                 DrawTextW(hdc, g.title, -1, &grTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
                 SelectObject(hdc, fontBody_);
                 SetTextColor(hdc, palette_.muted);
-                RECT grDesc{ r.left + S(14), r.top + S(34), r.right - S(14), r.top + S(62) };
+                RECT grDesc{ r.left + S(14), r.top + S(34), r.right - S(14), r.top + S(64) };
                 DrawTextW(hdc, g.desc, -1, &grDesc, DT_LEFT | DT_TOP | DT_WORDBREAK);
             }
             draw_card(hdc, sandboxCard_, L"立即試打練習區（點此切換為 Cedryu Type 實際測試）");
@@ -899,7 +1213,18 @@ private:
             draw_card(hdc, notesCard_, L"版本更新說明與關於");
         }
 
+        // 右側底部操作列上方分隔線
+        int footerLineY = ch - S(62);
+        HPEN fPen = static_cast<HPEN>(SelectObject(hdc, borderPen_));
+        MoveToEx(hdc, sidebarW_, footerLineY, nullptr);
+        LineTo(hdc, cw, footerLineY);
+        SelectObject(hdc, fPen);
+
         SelectObject(hdc, oldFont);
+        BitBlt(screenDc, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
+        SelectObject(hdc, oldBmp);
+        DeleteObject(bmp);
+        DeleteDC(hdc);
         EndPaint(hwnd, &ps);
     }
 
@@ -918,7 +1243,7 @@ private:
                 self->dpi_ = get_dpi(hwnd);
                 self->updater_.attach_window(hwnd, kMsgUpdateCheckDone, kMsgUpdateDlProgress, kMsgUpdateDlDone);
                 self->layout_controls();
-                if (self->active_tab_ == 1 && self->edtSandbox_) SetFocus(self->edtSandbox_);
+                if (self->active_tab_ == 2 && self->edtSandbox_) SetFocus(self->edtSandbox_);
                 int64_t nowSec = cedryu::updater::current_unix_seconds();
                 if (self->cfg_.auto_check_updates &&
                     (self->cfg_.last_update_check_unix <= 0 ||
@@ -929,7 +1254,7 @@ private:
                 return 0;
             }
             case kMsgOpenGuide:
-                self->active_tab_ = 1;
+                self->active_tab_ = 2;
                 self->layout_controls();
                 if (self->edtSandbox_) SetFocus(self->edtSandbox_);
                 return 0;
@@ -946,49 +1271,111 @@ private:
                 self->dpi_ = HIWORD(wp);
                 auto *rc = reinterpret_cast<RECT *>(lp);
                 SetWindowPos(hwnd, nullptr, rc->left, rc->top,
-                             rc->right - rc->left, rc->bottom - rc->top,
+                             static_cast<int>(rc->right - rc->left),
+                             static_cast<int>(rc->bottom - rc->top),
                              SWP_NOZORDER | SWP_NOACTIVATE);
                 self->layout_controls();
                 return 0;
             }
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_MOUSEMOVE: {
+                if (!self->tracking_mouse_) {
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    if (TrackMouseEvent(&tme)) self->tracking_mouse_ = true;
+                }
+                POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+                int nav = self->hit_test_nav(pt);
+                if (nav != self->hover_nav_) {
+                    self->hover_nav_ = nav;
+                    RECT sideRc{ 0, 0, self->sidebarW_, 2000 };
+                    InvalidateRect(hwnd, &sideRc, FALSE);
+                }
+                return 0;
+            }
+            case WM_MOUSELEAVE:
+                self->tracking_mouse_ = false;
+                if (self->hover_nav_ != -1) {
+                    self->hover_nav_ = -1;
+                    RECT sideRc{ 0, 0, self->sidebarW_, 2000 };
+                    InvalidateRect(hwnd, &sideRc, FALSE);
+                }
+                return 0;
+            case WM_SETCURSOR: {
+                if (LOWORD(lp) == HTCLIENT) {
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    ScreenToClient(hwnd, &pt);
+                    if (self->hit_test_nav(pt) >= 0) {
+                        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                        return TRUE;
+                    }
+                }
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            case WM_LBUTTONDOWN: {
+                POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+                int nav = self->hit_test_nav(pt);
+                if (nav >= 0 && nav != self->active_tab_) {
+                    self->active_tab_ = nav;
+                    self->layout_controls();
+                }
+                return 0;
+            }
+            case WM_DRAWITEM:
+                self->draw_owner_button(reinterpret_cast<const DRAWITEMSTRUCT *>(lp));
+                return TRUE;
             case WM_PAINT:
                 self->on_paint(hwnd);
                 return 0;
+            case WM_CTLCOLOREDIT:
+            case WM_CTLCOLORLISTBOX: {
+                HDC hdc = reinterpret_cast<HDC>(wp);
+                SetBkMode(hdc, OPAQUE);
+                SetBkColor(hdc, self->palette_.editBg);
+                SetTextColor(hdc, self->palette_.text);
+                return reinterpret_cast<LRESULT>(self->editBrush_);
+            }
             case WM_CTLCOLORSTATIC:
             case WM_CTLCOLORBTN: {
                 HDC hdc = reinterpret_cast<HDC>(wp);
                 HWND hCtl = reinterpret_cast<HWND>(lp);
                 if (hCtl == self->edtReleaseNotes_) {
                     SetBkMode(hdc, OPAQUE);
-                    SetBkColor(hdc, self->palette_.card);
+                    SetBkColor(hdc, self->palette_.editBg);
                     SetTextColor(hdc, self->palette_.text);
-                    return reinterpret_cast<LRESULT>(self->cardBrush_);
+                    return reinterpret_cast<LRESULT>(self->editBrush_);
                 }
                 SetBkMode(hdc, TRANSPARENT);
-                bool isMuted = (hCtl == self->lblStatus_ || hCtl == self->lblUpdateDetail_ || hCtl == self->lblAboutInfo_);
+                bool isMuted = (hCtl == self->lblStatus_ ||
+                                hCtl == self->lblUpdateDetail_ ||
+                                hCtl == self->lblAboutInfo_ ||
+                                hCtl == self->lblStylePrivacy_);
                 SetTextColor(hdc, isMuted ? self->palette_.muted : self->palette_.text);
                 bool inCard = (hCtl != self->lblStatus_);
                 return reinterpret_cast<LRESULT>(inCard ? self->cardBrush_ : self->bgBrush_);
             }
-            case WM_NOTIFY: {
-                auto *nm = reinterpret_cast<NMHDR *>(lp);
-                if (nm && nm->idFrom == ID_TAB_MAIN && nm->code == TCN_SELCHANGE) {
-                    if (self->active_tab_ == 0 && self->cbOrientation_) {
-                        self->cfg_ = self->collect_controls();
-                    } else if (self->active_tab_ == 2 && self->chkAutoCheckUpdate_) {
-                        self->cfg_.auto_check_updates =
-                            (SendMessageW(self->chkAutoCheckUpdate_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-                    }
-                    self->active_tab_ = TabCtrl_GetCurSel(self->tabCtrl_);
-                    self->layout_controls();
-                }
-                return 0;
-            }
             case WM_COMMAND: {
                 int id = LOWORD(wp);
                 if (id == ID_BTN_CLEAR_SANDBOX && self->edtSandbox_) {
+                    self->sandboxText_.clear();
                     SetWindowTextW(self->edtSandbox_, L"");
                     SetFocus(self->edtSandbox_);
+                } else if (id == ID_BTN_RESET_STYLE) {
+                    int ans = MessageBoxW(hwnd,
+                                          L"確定要清除本機累積的個人語氣統計（user_style.tsv）嗎？\n清除後會從零開始重新學習您的說話習慣。",
+                                          L"重置個人語氣學習", MB_YESNO | MB_ICONQUESTION);
+                    if (ans == IDYES) {
+                        DeleteFileW(get_style_profile_path().c_str());
+                        if (self->lblStyleSummary_) {
+                            StyleStatsView empty{};
+                            SetWindowTextW(self->lblStyleSummary_, summarize_style_stats(empty).c_str());
+                        }
+                        self->set_status(L"已重置個人語氣指紋（user_style.tsv）。");
+                    }
                 } else if (id == ID_CHK_AUTO_CHECK_UPDATE && self->chkAutoCheckUpdate_) {
                     bool checked = (SendMessageW(self->chkAutoCheckUpdate_, BM_GETCHECK, 0, 0) == BST_CHECKED);
                     self->persist_update_prefs(true, checked, false, 0);
@@ -1023,11 +1410,7 @@ private:
                     cedryu::win::WinConfig def{};
                     def.last_update_check_unix = self->cfg_.last_update_check_unix;
                     self->cfg_ = def;
-                    if (self->active_tab_ == 0) self->populate_controls(def);
-                    if (self->active_tab_ == 2 && self->chkAutoCheckUpdate_) {
-                        SendMessageW(self->chkAutoCheckUpdate_, BM_SETCHECK,
-                                     def.auto_check_updates ? BST_CHECKED : BST_UNCHECKED, 0);
-                    }
+                    self->layout_controls();
                     self->set_status(L"已還原為預設值，請按「套用」或「儲存並關閉」生效。");
                 } else if (id == ID_BTN_OPEN_DIR) {
                     std::wstring dir = cedryu::win::get_config_dir();
@@ -1057,23 +1440,29 @@ private:
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
     int active_tab_ = 0;
+    int hover_nav_ = -1;
+    bool tracking_mouse_ = false;
+    int sidebarW_ = 196;
 
     UiPalette palette_{};
     HFONT fontTitle_ = nullptr;
+    HFONT fontBrand_ = nullptr;
     HFONT fontSection_ = nullptr;
     HFONT fontBody_ = nullptr;
     HFONT fontBadge_ = nullptr;
     HBRUSH bgBrush_ = nullptr;
+    HBRUSH sidebarBrush_ = nullptr;
     HBRUSH cardBrush_ = nullptr;
     HBRUSH badgeBrush_ = nullptr;
+    HBRUSH editBrush_ = nullptr;
     HPEN borderPen_ = nullptr;
 
-    RECT card1_{}, card2_{}, card3_{};
+    RECT navRects_[kNavCount]{};
+    RECT card1_{}, card2_{};
     RECT guideRects_[4]{};
     RECT sandboxCard_{};
     RECT updateCard_{}, notesCard_{};
 
-    HWND tabCtrl_ = nullptr;
     HWND cbOrientation_ = nullptr;
     HWND cbTheme_ = nullptr;
     HWND cbPageSize_ = nullptr;
@@ -1090,8 +1479,14 @@ private:
     HWND chkTypo_ = nullptr;
     HWND chkAutoEng_ = nullptr;
     HWND chkAutoSpace_ = nullptr;
+    HWND chkSmartHelpers_ = nullptr;
+    HWND lblStyleSummary_ = nullptr;
+    HWND lblStylePrivacy_ = nullptr;
+    HWND btnResetStyle_ = nullptr;
+
     HWND edtSandbox_ = nullptr;
     HWND btnClearSandbox_ = nullptr;
+
     HWND lblCurVer_ = nullptr;
     HWND chkAutoCheckUpdate_ = nullptr;
     HWND btnCheckUpdate_ = nullptr;
@@ -1103,15 +1498,16 @@ private:
     HWND lblAboutInfo_ = nullptr;
     HWND lblStatus_ = nullptr;
 
+    std::wstring sandboxText_;
+    std::wstring statusText_;
+    cedryu::win::WinConfig cfg_{};
+    cedryu::win::SharedState shared_;
+
     cedryu::updater::UpdateManager updater_;
     cedryu::updater::UpdateCheckResult latestCheck_;
     std::wstring downloadedExePath_;
     std::string downloadedSha256_;
     std::wstring lastUpdateError_;
-
-    std::wstring statusText_;
-    cedryu::win::WinConfig cfg_{};
-    cedryu::win::SharedState shared_;
 };
 
 } // namespace
@@ -1130,7 +1526,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     enable_per_monitor_dpi();
     INITCOMMONCONTROLSEX icex{};
     icex.dwSize = sizeof(icex);
-    icex.dwICC = ICC_STANDARD_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS;
+    icex.dwICC = ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS;
     InitCommonControlsEx(&icex);
 
     SettingsApp app(hInst);
