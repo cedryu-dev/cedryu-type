@@ -41,6 +41,7 @@ enum {
     CEDRYU_KEY_ASSISTANT_TAB_1 = 14,
     CEDRYU_KEY_ASSISTANT_TAB_2 = 15,
     CEDRYU_KEY_ASSISTANT_TAB_3 = 16,
+    CEDRYU_KEY_ASSISTANT_TAB_4 = 17,
 };
 
 typedef struct CedryuRuntimeConfig {
@@ -79,6 +80,8 @@ CEDRYU_API void cedryu_session_set_app(CedryuSession *session, const char *app_u
 CEDRYU_API CedryuOutput *cedryu_process_key(CedryuSession *session, uint32_t kind, uint32_t codepoint, bool ctrl);
 CEDRYU_API CedryuOutput *cedryu_select_candidate(CedryuSession *session, size_t local_index);
 CEDRYU_API void cedryu_output_free(CedryuOutput *out);
+CEDRYU_API char *cedryu_rewrite_text(CedryuSession *session, uint32_t mode, const char *input_utf8);
+CEDRYU_API void cedryu_string_free(char *s);
 #endif
 
 #ifdef __cplusplus

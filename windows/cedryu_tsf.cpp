@@ -985,10 +985,12 @@ public:
         if (assistant_mode_) {
             if (preedit.find(L"［工具］") != std::wstring::npos) {
                 assistant_tab_ = 1;
-            } else if (preedit.find(L"［快捷詞］") != std::wstring::npos) {
+            } else if (preedit.find(L"［潤飾］") != std::wstring::npos) {
                 assistant_tab_ = 2;
-            } else if (auto pos = preedit.find(L"［符號·"); pos != std::wstring::npos) {
+            } else if (preedit.find(L"［快捷詞］") != std::wstring::npos) {
                 assistant_tab_ = 3;
+            } else if (auto pos = preedit.find(L"［符號·"); pos != std::wstring::npos) {
+                assistant_tab_ = 4;
                 size_t start = pos + 4;
                 size_t end = preedit.find(L'］', start);
                 if (end != std::wstring::npos && end > start) {
@@ -1025,20 +1027,20 @@ public:
         int btnGap = scale(4);
         int iconAreaW = btnSize * 2 + btnGap;
         item_rects_.assign(items_.size(), RECT{});
-        for (int t = 0; t < 4; ++t) tab_rects_[t] = RECT{};
+        for (int t = 0; t < 5; ++t) tab_rects_[t] = RECT{};
 
         int w = 0;
         int h = 0;
 
         if (assistant_mode_) {
-            static const wchar_t *kTabLabels[4] = { L"常用", L"工具", L"快捷詞", L"符號" };
+            static const wchar_t *kTabLabels[5] = { L"常用", L"工具", L"潤飾", L"快捷詞", L"符號" };
             int headerH = scale(38);
             int tabBarH = scale(32);
             int footerH = scale(26);
 
-            if (assistant_tab_ == 3) {
+            if (assistant_tab_ == 4) {
                 // 符號分頁：俐落 3×3 鍵帽方格
-                w = scale(352);
+                w = scale(388);
                 int gridPadX = outerPadX;
                 int gridTop = headerH + tabBarH + scale(8);
                 int gap = scale(6);
@@ -1100,11 +1102,11 @@ public:
             bot_rect_ = RECT{ gear_rect_.left - btnGap - btnSize, gear_rect_.top,
                               gear_rect_.left - btnGap, gear_rect_.bottom };
 
-            int tabGap = scale(6);
-            int tabW = (w - outerPadX * 2 - tabGap * 3) / 4;
+            int tabGap = scale(5);
+            int tabW = (w - outerPadX * 2 - tabGap * 4) / 5;
             int tabTop = headerH + scale(2);
             int tabBot = tab_bar_bottom_ - scale(5);
-            for (int t = 0; t < 4; ++t) {
+            for (int t = 0; t < 5; ++t) {
                 (void)kTabLabels[t];
                 int lx = outerPadX + t * (tabW + tabGap);
                 tab_rects_[t] = RECT{ lx, tabTop, lx + tabW, tabBot };
@@ -1313,7 +1315,7 @@ private:
 
     int hit_test_tab(POINT pt) const {
         if (!assistant_mode_) return -1;
-        for (int t = 0; t < 4; ++t) {
+        for (int t = 0; t < 5; ++t) {
             if (PtInRect(&tab_rects_[t], pt)) return t;
         }
         return -1;
@@ -1345,6 +1347,12 @@ private:
         if (tag == L"剪貼簿") {
             br = 16; bg = 185; bb = 129; ba = dark ? 52 : 34;
             tr = dark ? 110 : 4; tg = dark ? 231 : 120; tb = dark ? 183 : 87;
+        } else if (tag == L"語氣") {
+            br = 236; bg = 72; bb = 153; ba = dark ? 56 : 32;
+            tr = dark ? 249 : 190; tg = dark ? 168 : 24; tb = dark ? 212 : 93;
+        } else if (tag == L"英文") {
+            br = 6; bg = 182; bb = 212; ba = dark ? 54 : 32;
+            tr = dark ? 103 : 14; tg = dark ? 232 : 116; tb = dark ? 249 : 144;
         } else if (tag == L"產生") {
             br = 168; bg = 85; bb = 247; ba = dark ? 56 : 30;
             tr = dark ? 216 : 109; tg = dark ? 180 : 40; tb = dark ? 254 : 217;
@@ -1479,7 +1487,7 @@ private:
         RECT avRc{ padX, (header_h_ - avS) / 2, padX + avS, (header_h_ + avS) / 2 };
         canvas_.draw_robot_icon(avRc, dark_, true, false);
         std::wstring title = L"Cedryu 小助理";
-        if (assistant_tab_ == 3 && !symbol_subcat_.empty()) {
+        if (assistant_tab_ == 4 && !symbol_subcat_.empty()) {
             title += L" · " + symbol_subcat_;
         }
         RECT titleRc{ avRc.right + scale(7), 0, bot_rect_.left - scale(6), header_h_ };
@@ -1489,9 +1497,9 @@ private:
 
         draw_header_icons();
 
-        // 4 個可點擊分頁膠囊
-        static const wchar_t *kTabLabels[4] = { L"常用", L"工具", L"快捷詞", L"符號" };
-        for (int t = 0; t < 4; ++t) {
+        // 5 個可點擊分頁膠囊
+        static const wchar_t *kTabLabels[5] = { L"常用", L"工具", L"潤飾", L"快捷詞", L"符號" };
+        for (int t = 0; t < 5; ++t) {
             bool active = (t == assistant_tab_);
             bool hov = (t == hover_tab_);
             const RECT &tr = tab_rects_[t];
@@ -1520,7 +1528,7 @@ private:
                            dark_ ? 255 : 15, dark_ ? 255 : 23, dark_ ? 255 : 42,
                            dark_ ? 28 : 22);
 
-        if (assistant_tab_ == 3) {
+        if (assistant_tab_ == 4) {
             // 3×3 符號鍵帽網格
             for (size_t i = 0; i < items_.size() && i < item_rects_.size(); ++i) {
                 const RECT &irc = item_rects_[i];
@@ -1634,9 +1642,11 @@ private:
         canvas_.fill_hline(padX, w - padX, footer_top_,
                            dark_ ? 255 : 15, dark_ ? 255 : 23, dark_ ? 255 : 42,
                            dark_ ? 24 : 20);
-        std::wstring hint = (assistant_tab_ == 3)
+        std::wstring hint = (assistant_tab_ == 4)
                                 ? L"Tab 換符號類 · Space 快捷詞 · 1–9 選取 · Esc 返回"
-                                : L"Tab 換分頁 · 1–9 選取 · Esc 關閉並保留組字";
+                                : (assistant_tab_ == 2
+                                       ? L"先複製文字再點選風格 · 100% 離線不傳雲端 · Esc 返回"
+                                       : L"Tab 換分頁 · 1–9 選取 · Esc 關閉並保留組字");
         RECT fRc{ padX, footer_top_, w - padX, h };
         canvas_.draw_text(small_font_, hint, fRc,
                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
@@ -1776,7 +1786,7 @@ private:
     int header_h_ = 38;
     int tab_bar_bottom_ = 70;
     int footer_top_ = 120;
-    RECT tab_rects_[4]{};
+    RECT tab_rects_[5]{};
     RECT gear_rect_{};
     RECT bot_rect_{};
     RECT last_anchor_{};
@@ -2052,7 +2062,7 @@ public:
 
     void on_select_assistant_tab(int tab_index) override {
         if (!thread_mgr_ || !core_.is_loaded() || !session_) return;
-        int clamped = std::clamp(tab_index, 0, 3);
+        int clamped = std::clamp(tab_index, 0, 4);
         uint32_t kind = static_cast<uint32_t>(CEDRYU_KEY_ASSISTANT_TAB_0 + clamped);
         ITfContext *pic = get_top_context();
         if (pic) {
@@ -2833,6 +2843,39 @@ private:
                 res.commit_text.replace(pos, res.commit_text.size() - pos, tpl);
                 toastMsg = hasClip ? L"已代入剪貼簿內容" : L"剪貼簿是空的，已保留空位";
                 toastAccent = hasClip;
+            } else {
+                struct StyleTok { const wchar_t *tok; uint32_t mode; };
+                static const StyleTok kStyleToks[] = {
+                    { L"@STYLE_MIMIC", 0 },
+                    { L"@STYLE_BUSINESS", 1 },
+                    { L"@STYLE_WARM", 2 },
+                    { L"@STYLE_BULLETS", 3 },
+                    { L"@STYLE_CASUAL", 4 },
+                    { L"@STYLE_EN_PRO", 5 },
+                };
+                for (const auto &st : kStyleToks) {
+                    std::wstring tok(st.tok);
+                    if (auto pos = res.commit_text.find(tok); pos != std::wstring::npos) {
+                        std::wstring clip;
+                        if (!read_clipboard_text(clip) || trim_ws(clip).empty()) {
+                            res.commit_text.erase(pos, tok.size());
+                            toastMsg = L"剪貼簿是空的，請先複製要潤飾的文字";
+                            toastAccent = false;
+                        } else {
+                            cedryu::win::RewriteOutput rw = core_.rewrite_text(session_, st.mode, clip);
+                            if (rw.ok) {
+                                res.commit_text.replace(pos, tok.size(), rw.output);
+                                toastMsg = rw.status;
+                                toastAccent = true;
+                            } else {
+                                res.commit_text.erase(pos, tok.size());
+                                toastMsg = rw.status.empty() ? L"未能套用語氣潤飾" : rw.status;
+                                toastAccent = false;
+                            }
+                        }
+                        break;
+                    }
+                }
             }
         }
 

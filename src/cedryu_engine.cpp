@@ -435,7 +435,7 @@ std::string openConfigDirLinux() {
     return "已開啟設定資料夾：" + dir;
 }
 
-std::string processActionTokens(std::string &commit) {
+std::string processActionTokens(CedryuSession *session, std::string &commit) {
     if (commit.empty() || commit.find('\x01') == std::string::npos) return {};
 
     static constexpr char kOpenSettings[] = "\x01@OPEN_SETTINGS";
@@ -524,6 +524,51 @@ std::string processActionTokens(std::string &commit) {
         return hasClip ? "已代入剪貼簿內容" : "剪貼簿是空的，已保留空位";
     }
 
+    struct StyleTok { const char *tok; uint32_t mode; };
+    static constexpr StyleTok kStyleToks[] = {
+        { "@STYLE_MIMIC", 0 },
+        { "@STYLE_BUSINESS", 1 },
+        { "@STYLE_WARM", 2 },
+        { "@STYLE_BULLETS", 3 },
+        { "@STYLE_CASUAL", 4 },
+        { "@STYLE_EN_PRO", 5 },
+    };
+    for (const auto &stTok : kStyleToks) {
+        size_t pos = commit.find(stTok.tok);
+        if (pos == std::string::npos) continue;
+        size_t tokLen = std::strlen(stTok.tok);
+        std::string clip;
+        ClipStatus st = readClipboardLinux(clip);
+        if (st == ClipStatus::Unavailable) {
+            commit.erase(pos, tokLen);
+            return "請先安裝 wl-clipboard（wl-paste）或 xclip / xsel";
+        }
+        if (st == ClipStatus::Empty || trimWs(clip).empty()) {
+            commit.erase(pos, tokLen);
+            return "剪貼簿是空的，請先複製要潤飾的文字";
+        }
+        char *raw = cedryu_rewrite_text(session, stTok.mode, clip.c_str());
+        if (!raw) {
+            commit.erase(pos, tokLen);
+            return "語氣潤飾失敗";
+        }
+        std::string payload(raw);
+        cedryu_string_free(raw);
+        auto sep = payload.find('');
+        if (sep == std::string::npos) {
+            commit.erase(pos, tokLen);
+            return payload.empty() ? "語氣潤飾失敗" : payload;
+        }
+        std::string status = payload.substr(0, sep);
+        std::string out = payload.substr(sep + 1);
+        if (out.empty()) {
+            commit.erase(pos, tokLen);
+            return status.empty() ? "未能套用語氣潤飾" : status;
+        }
+        commit.replace(pos, tokLen, out);
+        return status;
+    }
+
     // 保底清除未知 \x01@ 控制字元，絕不洩漏進輸入框
     for (size_t pos = commit.find('\x01'); pos != std::string::npos; pos = commit.find('\x01')) {
         commit.erase(pos, 1);
@@ -609,7 +654,7 @@ void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factor
 
     if (out->commit_text && out->commit_text[0] != '\0') {
         std::string commit(out->commit_text);
-        toastMsg = processActionTokens(commit);
+        toastMsg = processActionTokens(state->session(), commit);
         if (!commit.empty()) {
             ic->commitString(commit);
         }

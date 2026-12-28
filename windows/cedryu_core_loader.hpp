@@ -44,6 +44,12 @@ struct KeyResult {
     std::vector<CandidateItem> candidates;
 };
 
+struct RewriteOutput {
+    bool ok = false;
+    std::wstring status;
+    std::wstring output;
+};
+
 inline std::wstring utf8_to_utf16(const char *s) {
     if (!s || s[0] == '\0') return {};
     int len = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
@@ -113,6 +119,8 @@ public:
         process_key_ = reinterpret_cast<FnProcessKey>(GetProcAddress(mod_, "cedryu_process_key"));
         select_cand_ = reinterpret_cast<FnSelectCand>(GetProcAddress(mod_, "cedryu_select_candidate"));
         output_free_ = reinterpret_cast<FnOutputFree>(GetProcAddress(mod_, "cedryu_output_free"));
+        rewrite_text_ = reinterpret_cast<FnRewriteText>(GetProcAddress(mod_, "cedryu_rewrite_text"));
+        string_free_ = reinterpret_cast<FnStringFree>(GetProcAddress(mod_, "cedryu_string_free"));
 
         if (!set_config_ || !reload_data_ || !session_new_ || !session_free_ ||
             !session_reset_ || !process_key_ || !select_cand_ || !output_free_) {
@@ -125,6 +133,8 @@ public:
     void unload() {
         set_surrounding_ = nullptr;
         set_app_ = nullptr;
+        rewrite_text_ = nullptr;
+        string_free_ = nullptr;
         if (mod_) {
             FreeLibrary(mod_);
             mod_ = nullptr;
@@ -173,6 +183,33 @@ public:
         return convert_and_free(select_cand_(s, local_idx));
     }
 
+    RewriteOutput rewrite_text(CedryuSession *s, uint32_t mode, const std::wstring &input) const {
+        RewriteOutput out;
+        if (!rewrite_text_ || !string_free_) {
+            out.status = L"核心版本過舊，請重新安裝最新版。";
+            return out;
+        }
+        std::string utf8 = utf16_to_utf8(input.c_str(), static_cast<int>(input.size()));
+        char *raw = rewrite_text_(s, mode, utf8.c_str());
+        if (!raw) {
+            out.status = L"語氣潤飾失敗。";
+            return out;
+        }
+        std::string payload(raw);
+        string_free_(raw);
+        auto sep = payload.find('');
+        if (sep == std::string::npos) {
+            out.status = utf8_to_utf16(payload.c_str());
+            return out;
+        }
+        std::string st = payload.substr(0, sep);
+        std::string res = payload.substr(sep + 1);
+        out.status = utf8_to_utf16(st.c_str());
+        out.output = utf8_to_utf16(res.c_str());
+        out.ok = !out.output.empty();
+        return out;
+    }
+
 private:
     using FnSetConfig = void (*)(CedryuRuntimeConfig);
     using FnReload = void (*)();
@@ -184,6 +221,8 @@ private:
     using FnProcessKey = CedryuOutput *(*)(CedryuSession *, uint32_t, uint32_t, bool);
     using FnSelectCand = CedryuOutput *(*)(CedryuSession *, size_t);
     using FnOutputFree = void (*)(CedryuOutput *);
+    using FnRewriteText = char *(*)(CedryuSession *, uint32_t, const char *);
+    using FnStringFree = void (*)(char *);
 
     KeyResult convert_and_free(CedryuOutput *raw) const {
         KeyResult res;
@@ -220,6 +259,8 @@ private:
     FnProcessKey process_key_ = nullptr;
     FnSelectCand select_cand_ = nullptr;
     FnOutputFree output_free_ = nullptr;
+    FnRewriteText rewrite_text_ = nullptr;
+    FnStringFree string_free_ = nullptr;
 };
 
 } // namespace cedryu::win

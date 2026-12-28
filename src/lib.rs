@@ -1,5 +1,6 @@
 mod japanese;
 mod smart_context;
+mod style_engine;
 // Copyright 2026 Cedryu Type Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -163,6 +164,12 @@ const ACTION_CLIP_MD_LINK: &str = "\x01@CLIP_MD_LINK";
 const ACTION_CLIP_TRIM: &str = "\x01@CLIP_TRIM";
 const ACTION_CLIP_CODE: &str = "\x01@CLIP_CODE";
 const ACTION_CLIP_TPL_PREFIX: &str = "\x01@CLIP_TPL:";
+const ACTION_STYLE_MIMIC: &str = "\x01@STYLE_MIMIC";
+const ACTION_STYLE_BUSINESS: &str = "\x01@STYLE_BUSINESS";
+const ACTION_STYLE_WARM: &str = "\x01@STYLE_WARM";
+const ACTION_STYLE_BULLETS: &str = "\x01@STYLE_BULLETS";
+const ACTION_STYLE_CASUAL: &str = "\x01@STYLE_CASUAL";
+const ACTION_STYLE_EN_PRO: &str = "\x01@STYLE_EN_PRO";
 const GEN_UUID_SENTINEL: &str = "\x01#UUID";
 const GEN_PASS_SENTINEL: &str = "\x01#PASS16";
 
@@ -734,6 +741,7 @@ const SYMBOL_CATEGORIES: &[SymbolCategory] = &[
 enum AssistantTab {
     Quick,
     Tools,
+    Polish,
     Snippets,
     Symbols(usize),
 }
@@ -788,7 +796,7 @@ impl SymbolPanelState {
                     label: "開啟設定視窗".into(),
                     value: ACTION_OPEN_SETTINGS.into(),
                     tag: "設定".into(),
-                    preview: "DPI・主題・遊戲".into(),
+                    preview: "介面・更新・遊戲".into(),
                 });
             }
             AssistantTab::Tools => {
@@ -836,6 +844,44 @@ impl SymbolPanelState {
                     let s = ms.to_string();
                     items.push(AssistantItem { label: "Unix 時間戳 (毫秒)".into(), value: s.clone(), tag: "時間".into(), preview: s });
                 }
+            }
+            AssistantTab::Polish => {
+                items.push(AssistantItem {
+                    label: "模仿我的語氣".into(),
+                    value: ACTION_STYLE_MIMIC.into(),
+                    tag: "語氣".into(),
+                    preview: "套用本機個人口癖指紋".into(),
+                });
+                items.push(AssistantItem {
+                    label: "商務禮貌潤飾".into(),
+                    value: ACTION_STYLE_BUSINESS.into(),
+                    tag: "語氣".into(),
+                    preview: "職場敬語・緩衝收尾".into(),
+                });
+                items.push(AssistantItem {
+                    label: "親切柔和口吻".into(),
+                    value: ACTION_STYLE_WARM.into(),
+                    tag: "語氣".into(),
+                    preview: "軟化直白指令・加～".into(),
+                });
+                items.push(AssistantItem {
+                    label: "精簡重點條列".into(),
+                    value: ACTION_STYLE_BULLETS.into(),
+                    tag: "語氣".into(),
+                    preview: "去贅字・自動轉項目".into(),
+                });
+                items.push(AssistantItem {
+                    label: "輕鬆社群風格".into(),
+                    value: ACTION_STYLE_CASUAL.into(),
+                    tag: "語氣".into(),
+                    preview: "活潑口語・去官腔".into(),
+                });
+                items.push(AssistantItem {
+                    label: "英文職場潤飾".into(),
+                    value: ACTION_STYLE_EN_PRO.into(),
+                    tag: "英文".into(),
+                    preview: "修正縮寫・禮貌句型".into(),
+                });
             }
             AssistantTab::Snippets => {
                 if let Ok(guard) = snippets_lock().read() {
@@ -892,7 +938,8 @@ impl SymbolPanelState {
     fn next_on_tab(&self) -> AssistantTab {
         match self.tab {
             AssistantTab::Quick => AssistantTab::Tools,
-            AssistantTab::Tools => AssistantTab::Snippets,
+            AssistantTab::Tools => AssistantTab::Polish,
+            AssistantTab::Polish => AssistantTab::Snippets,
             AssistantTab::Snippets => AssistantTab::Symbols(0),
             AssistantTab::Symbols(i) if i + 1 < SYMBOL_CATEGORIES.len() => AssistantTab::Symbols(i + 1),
             AssistantTab::Symbols(_) => AssistantTab::Quick,
@@ -903,19 +950,21 @@ impl SymbolPanelState {
         match self.tab {
             AssistantTab::Symbols(_) => AssistantTab::Snippets,
             AssistantTab::Quick => AssistantTab::Tools,
-            AssistantTab::Tools => AssistantTab::Snippets,
+            AssistantTab::Tools => AssistantTab::Polish,
+            AssistantTab::Polish => AssistantTab::Snippets,
             AssistantTab::Snippets => AssistantTab::Quick,
         }
     }
 
     fn header_preedit(&self) -> String {
         match self.tab {
-            AssistantTab::Quick => "🤖 Cedryu 小助理［常用］工具｜快捷詞｜符號".to_string(),
-            AssistantTab::Tools => "🤖 Cedryu 小助理 常用［工具］快捷詞｜符號".to_string(),
-            AssistantTab::Snippets => "🤖 Cedryu 小助理 常用｜工具［快捷詞］符號".to_string(),
+            AssistantTab::Quick => "🤖 Cedryu 小助理［常用］工具｜潤飾｜快捷詞｜符號".to_string(),
+            AssistantTab::Tools => "🤖 Cedryu 小助理 常用［工具］潤飾｜快捷詞｜符號".to_string(),
+            AssistantTab::Polish => "🤖 Cedryu 小助理 常用｜工具［潤飾］快捷詞｜符號".to_string(),
+            AssistantTab::Snippets => "🤖 Cedryu 小助理 常用｜工具｜潤飾［快捷詞］符號".to_string(),
             AssistantTab::Symbols(i) => {
                 format!(
-                    "🤖 Cedryu 小助理 常用｜工具｜快捷詞［符號·{}］",
+                    "🤖 Cedryu 小助理 常用｜工具｜潤飾｜快捷詞［符號·{}］",
                     SYMBOL_CATEGORIES[i].name
                 )
             }
@@ -1853,9 +1902,24 @@ impl Classifier {
                 return InputLang::Zhuyin;
             }
         }
-        let has_en = EnglishDict::global().word_rank(&low).is_some() || is_user_word(&low);
-        let bigram = smart_context::evaluate_bigram(ctx.before_str(), &low, has_en, ctx.app_profile);
-        let in_jp_ctx = ctx.kana_tail || ctx.jp_streak > 0 || bigram.jp_boost >= 50;
+        let has_en = EnglishDict::global().word_rank(&low).is_some()
+            || is_user_word(&low)
+            || style_engine::is_tech_acronym(&low);
+        let in_ide_comment = ctx.app_profile == smart_context::AppProfile::Coding
+            && style_engine::is_ide_comment_context(ctx.before_str());
+        let after_sentence_end = style_engine::is_sentence_boundary(ctx.before_str());
+        let effective_profile = if in_ide_comment {
+            smart_context::AppProfile::General
+        } else {
+            ctx.app_profile
+        };
+        let effective_en_streak = if after_sentence_end || in_ide_comment {
+            0
+        } else {
+            ctx.english_streak
+        };
+        let bigram = smart_context::evaluate_bigram(ctx.before_str(), &low, has_en, effective_profile);
+        let in_jp_ctx = ctx.kana_tail || (!after_sentence_end && ctx.jp_streak > 0) || bigram.jp_boost >= 50;
         if in_jp_ctx
             && ctx.english_streak == 0
             && bigram.en_boost < 60
@@ -1874,24 +1938,24 @@ impl Classifier {
         }
         if is_commit {
             if !is_complete_syllable_body(&low) { return InputLang::English; }
-            if low == "i" && (ctx.english_streak > 0 || bigram.en_boost >= 60) && !ctx.in_zhuyin_buffer {
+            if low == "i" && (effective_en_streak > 0 || bigram.en_boost >= 60) && !ctx.in_zhuyin_buffer {
                 return InputLang::English;
             }
             if low.len() == 2 {
                 if ALWAYS_ENGLISH_2LETTER.contains(&low.as_str()) {
                     return InputLang::English;
                 }
-                if !ctx.in_zhuyin_buffer && bigram.en_boost >= 40 {
+                if !ctx.in_zhuyin_buffer && !in_ide_comment && bigram.en_boost >= 40 {
                     return InputLang::English;
                 }
                 if CONTEXT_AMBIGUOUS_2LETTER.contains(&low.as_str()) {
-                    if ctx.in_zhuyin_buffer {
+                    if ctx.in_zhuyin_buffer || in_ide_comment {
                         return InputLang::Zhuyin;
                     }
-                    if ctx.english_streak > 0 {
+                    if effective_en_streak > 0 {
                         return InputLang::English;
                     }
-                    if ctx.app_profile == smart_context::AppProfile::Chat && bigram.en_boost < 0 {
+                    if effective_profile == smart_context::AppProfile::Chat && bigram.en_boost < 0 {
                         return InputLang::Zhuyin;
                     }
                     return if matches!(low.as_str(), "ai" | "up" | "ui") {
@@ -2164,6 +2228,7 @@ pub struct CedryuSession {
     app_profile: smart_context::AppProfile,
     surrounding_tail: String,
     retype: smart_context::RetypeTracker,
+    style_profile: style_engine::UserStyleProfile,
     token: String,
     token_cands: Vec<TokenCandidate>,
     selecting_token_cands: bool,
@@ -2193,6 +2258,7 @@ impl CedryuSession {
             app_profile: smart_context::AppProfile::General,
             surrounding_tail: String::new(),
             retype: smart_context::RetypeTracker::new(),
+            style_profile: style_engine::UserStyleProfile::load(config_dir().map(|p| p.join("user_style.tsv"))),
             token: String::new(),
             token_cands: Vec::new(),
             selecting_token_cands: false,
@@ -2302,6 +2368,11 @@ impl CedryuSession {
 
     fn record_committed_text(&mut self, committed: &str) {
         if committed.is_empty() { return; }
+        self.style_profile.observe_committed(committed);
+        if style_engine::is_sentence_boundary(committed) {
+            self.english_streak = 0;
+            self.jp_streak = 0;
+        }
         self.last_committed_text.push_str(committed);
         let cnt = self.last_committed_text.chars().count();
         if cnt > 16 {
@@ -2926,7 +2997,8 @@ impl CedryuSession {
         let next = match tab_idx {
             0 => AssistantTab::Quick,
             1 => AssistantTab::Tools,
-            2 => AssistantTab::Snippets,
+            2 => AssistantTab::Polish,
+            3 => AssistantTab::Snippets,
             _ => match self.symbol_panel.as_ref().map(|p| p.tab) {
                 Some(AssistantTab::Symbols(i)) => AssistantTab::Symbols((i + 1) % SYMBOL_CATEGORIES.len()),
                 _ => AssistantTab::Symbols(0),
@@ -2943,7 +3015,7 @@ impl CedryuSession {
         if kind == 12 {
             return self.toggle_assistant_panel();
         }
-        if (13..=16).contains(&kind) {
+        if (13..=17).contains(&kind) {
             return self.switch_assistant_tab(kind - 13);
         }
 
@@ -3908,6 +3980,40 @@ fn test_v060_five_intelligence_upgrades() {
 }
 
 
+#[no_mangle]
+pub extern "C" fn cedryu_rewrite_text(
+    s: *mut CedryuSession,
+    mode: u32,
+    input_utf8: *const c_char,
+) -> *mut c_char {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let input = if input_utf8.is_null() {
+            ""
+        } else {
+            unsafe { CStr::from_ptr(input_utf8) }.to_str().unwrap_or("")
+        };
+        let fallback_prof;
+        let prof = match unsafe { s.as_ref() } {
+            Some(sess) => &sess.style_profile,
+            None => {
+                fallback_prof = style_engine::UserStyleProfile::default();
+                &fallback_prof
+            }
+        };
+        let rw = style_engine::rewrite_text(mode, input, prof);
+        let payload = format!("{}\x1f{}", rw.status, rw.output);
+        CString::new(payload.replace('\0', "")).ok().map_or(ptr::null_mut(), CString::into_raw)
+    }));
+    res.unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "C" fn cedryu_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        unsafe { let _ = CString::from_raw(s); }
+    }
+}
+
 #[cfg(test)]
 mod assistant_bubble_tests {
     use super::*;
@@ -3958,6 +4064,7 @@ mod assistant_bubble_tests {
         for tab in [
             AssistantTab::Quick,
             AssistantTab::Tools,
+            AssistantTab::Polish,
             AssistantTab::Snippets,
             AssistantTab::Symbols(0),
         ] {
@@ -3968,22 +4075,25 @@ mod assistant_bubble_tests {
 
         let mut s = CedryuSession::new();
         s.clf = Classifier::in_memory();
+        s.style_profile = style_engine::UserStyleProfile::in_memory();
         s.reset();
         s.process(0, b'a' as u32, false);
         s.process(0, b'b' as u32, false);
         assert_eq!(s.token, "ab");
 
-        // 開啟小助理 -> 切 Tools -> 切 Symbols -> 再按 12 關閉，組字 "ab" 無損保留
+        // 5 分頁切換：13=常用, 14=工具, 15=潤飾, 16=快捷詞, 17=符號
         let o0 = s.process(12, 0, false);
         assert!(o0.preedit_text.contains("［常用］"));
         let o1 = s.process(14, 0, false);
         assert!(o1.preedit_text.contains("［工具］"));
         let o2 = s.process(15, 0, false);
-        assert!(o2.preedit_text.contains("［快捷詞］"));
+        assert!(o2.preedit_text.contains("［潤飾］"));
         let o3 = s.process(16, 0, false);
-        assert!(o3.preedit_text.contains("［符號·"));
-        let o3b = s.process(16, 0, false);
-        assert_ne!(o3.preedit_text, o3b.preedit_text);
+        assert!(o3.preedit_text.contains("［快捷詞］"));
+        let o4 = s.process(17, 0, false);
+        assert!(o4.preedit_text.contains("［符號·"));
+        let o4b = s.process(17, 0, false);
+        assert_ne!(o4.preedit_text, o4b.preedit_text);
         let o_close = s.process(12, 0, false);
         assert_eq!(s.token, "ab");
         assert!(o_close.preedit_text.contains("ab"));
@@ -3996,5 +4106,90 @@ mod assistant_bubble_tests {
         assert_eq!(og.commit_text, ACTION_OPEN_GUIDE);
         assert_eq!(s.token, "ab");
         assert!(s.symbol_panel.is_none());
+    }
+
+    #[test]
+    fn judgment_ide_comment_and_sentence_boundary_decay() {
+        let clf = Classifier::in_memory();
+        let cfg = current_config();
+
+        // 在 IDE 寫註解（// ）時，歧義 2 碼 "su" 不應被當成英文指令
+        let mut ctx_comment = ContextHint {
+            app_profile: smart_context::AppProfile::Coding,
+            english_streak: 3,
+            ..Default::default()
+        };
+        ctx_comment.set_before("// 測試 ");
+        assert_eq!(clf.classify("su", true, cfg, ctx_comment), InputLang::Zhuyin);
+
+        // 完整中文句號後，英文動量應自然衰減
+        let mut ctx_after_period = ContextHint {
+            english_streak: 4,
+            ..Default::default()
+        };
+        ctx_after_period.set_before("剛剛測完 API 了。");
+        assert_eq!(clf.classify("su", true, cfg, ctx_after_period), InputLang::Zhuyin);
+
+        // 技術縮寫（如 tui / wasm / kubectl）應穩定判為英文
+        let ctx_gen = ContextHint::default();
+        assert_eq!(clf.classify("tui", true, cfg, ctx_gen), InputLang::English);
+        assert_eq!(clf.classify("wasm", true, cfg, ctx_gen), InputLang::English);
+        assert_eq!(clf.classify("kubectl", true, cfg, ctx_gen), InputLang::English);
+    }
+
+    #[test]
+    fn style_mimic_and_tone_rewriter() {
+        let mut prof = style_engine::UserStyleProfile::in_memory();
+        for _ in 0..6 {
+            prof.observe_committed("好的沒問題喔，感謝～");
+            prof.observe_committed("這個 API 我晚點看喔～");
+        }
+        assert_eq!(prof.preferred_ending(), "～");
+        assert_eq!(prof.preferred_particle(), Some("喔"));
+        assert!(prof.prefers_pangu_space());
+
+        let mimic = style_engine::rewrite_text(
+            style_engine::MODE_STYLE_MIMIC,
+            "煩請您協助確認這份API文件。",
+            &prof,
+        );
+        assert!(mimic.ok);
+        assert!(mimic.output.contains("API 文件"));
+        assert!(mimic.output.ends_with('～'));
+
+        let biz = style_engine::rewrite_text(
+            style_engine::MODE_BUSINESS_POLITE,
+            "幫我看一下這份檔案可以嗎",
+            &prof,
+        );
+        assert!(biz.ok);
+        assert!(biz.output.starts_with("您好，"));
+        assert!(biz.output.contains("撥冗協助確認"));
+
+        let bullets = style_engine::rewrite_text(
+            style_engine::MODE_CONCISE_BULLETS,
+            "其實就是先改登入流程，然後再補測試，最後部署上去。",
+            &prof,
+        );
+        assert!(bullets.ok);
+        assert!(bullets.output.lines().count() >= 3);
+        assert!(bullets.output.starts_with("• "));
+
+        let en = style_engine::rewrite_text(
+            style_engine::MODE_ENGLISH_PRO,
+            "pls check this asap thx",
+            &prof,
+        );
+        assert!(en.ok);
+        assert!(en.output.contains("earliest convenience"));
+
+        // 網址與程式碼保護：不亂改
+        let url_skip = style_engine::rewrite_text(
+            style_engine::MODE_BUSINESS_POLITE,
+            "https://github.com/cedryu-dev/cedryu-type?utm_source=x",
+            &prof,
+        );
+        assert!(!url_skip.ok);
+        assert!(url_skip.output.is_empty());
     }
 }
