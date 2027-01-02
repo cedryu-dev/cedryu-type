@@ -15,6 +15,7 @@ CEDRYU_DIR = XDG_CONFIG / "cedryu-type"
 SNIPPETS_FILE = CEDRYU_DIR / "snippets.tsv"
 WORDS_FILE = CEDRYU_DIR / "user_words.tsv"
 PREFS_FILE = CEDRYU_DIR / "user_prefs.tsv"
+STYLE_FILE = CEDRYU_DIR / "user_style.tsv"
 
 DEFAULTS = {
     "VerticalCandidateList": True,
@@ -349,6 +350,9 @@ def run_gtk4(Gdk, GLib, Gtk):
             self.stack.add_titled(self._build_general_page(), "general", "智慧設定")
             self.stack.add_titled(self._build_snippets_page(), "snippets", "快捷詞庫")
             self.stack.add_titled(self._build_vocab_page(), "vocab", "個人詞庫")
+            self.stack.add_titled(self._build_style_page(), "style", "語氣與試打")
+            if "--guide" in sys.argv[1:]:
+                self.stack.set_visible_child_name("style")
             root.append(self.stack)
 
             root.append(Gtk.Separator())
@@ -456,6 +460,83 @@ def run_gtk4(Gdk, GLib, Gtk):
             box.append(spin)
             row.set_child(box)
             return row
+
+        def _read_style_summary(self) -> str:
+            if not STYLE_FILE.exists():
+                return "尚未累積個人語氣統計（平常打字後會於本機匿名建立 user_style.tsv，絕不保存原文）。"
+            lines = []
+            for raw in STYLE_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+                raw = raw.strip()
+                if not raw or raw.startswith("#"):
+                    continue
+                if "\t" in raw:
+                    k, v = raw.split("\t", 1)
+                    lines.append(f"• {k.strip()}：{v.strip()}")
+                else:
+                    lines.append(f"• {raw}")
+            return "\n".join(lines) if lines else "目前尚無統計項目。"
+
+        def _build_style_page(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(20)
+            box.set_margin_end(20)
+            box.set_margin_top(16)
+            box.set_margin_bottom(16)
+
+            title = Gtk.Label(xalign=0)
+            title.set_markup("<b>個人語氣指紋（100% 離線匿名統計）</b>")
+            box.append(title)
+
+            desc = Gtk.Label(
+                label="僅於本機記錄標點與語助詞頻率，絕不保存原文、不上傳雲端；供 Ctrl + /「潤飾 → 模仿我的語氣」使用。",
+                xalign=0,
+                wrap=True,
+            )
+            box.append(desc)
+
+            self.style_label = Gtk.Label(xalign=0)
+            self.style_label.set_selectable(True)
+            self.style_label.set_wrap(True)
+            self.style_label.set_text(self._read_style_summary())
+            box.append(self.style_label)
+
+            btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            btn_refresh = Gtk.Button(label="重新整理")
+            btn_refresh.connect("clicked", lambda *_: self.style_label.set_text(self._read_style_summary()))
+            btn_reset = Gtk.Button(label="重置語氣指紋")
+
+            def _do_reset(*_):
+                if STYLE_FILE.exists():
+                    STYLE_FILE.unlink()
+                subprocess.run(["fcitx5-remote", "-r"], check=False)
+                self.style_label.set_text(self._read_style_summary())
+
+            btn_reset.connect("clicked", _do_reset)
+            btn_row.append(btn_refresh)
+            btn_row.append(btn_reset)
+            box.append(btn_row)
+
+            box.append(Gtk.Separator())
+
+            practice_title = Gtk.Label(xalign=0)
+            practice_title.set_markup("<b>互動試打練習區</b>")
+            box.append(practice_title)
+
+            practice_hint = Gtk.Label(
+                label="可直接切換 Cedryu Type 在下方試打中英混打（如 vu.bug、d9api）或按 Ctrl + / 叫出小助理測試潤飾與工具。",
+                xalign=0,
+                wrap=True,
+            )
+            box.append(practice_hint)
+
+            entry = Gtk.TextView()
+            entry.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            entry.set_vexpand(True)
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_min_content_height(120)
+            scroll.set_child(entry)
+            box.append(scroll)
+            return box
 
         def _build_general_page(self):
             scroll = Gtk.ScrolledWindow()
@@ -834,6 +915,9 @@ def run_gtk3(Gdk, GLib, Gtk):
             self.stack.add_titled(self._build_general_page(), "general", "智慧設定")
             self.stack.add_titled(self._build_snippets_page(), "snippets", "快捷詞庫")
             self.stack.add_titled(self._build_vocab_page(), "vocab", "個人詞庫")
+            self.stack.add_titled(self._build_style_page(), "style", "語氣與試打")
+            if "--guide" in sys.argv[1:]:
+                self.stack.set_visible_child_name("style")
             root.pack_start(self.stack, True, True, 0)
 
             bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -928,6 +1012,82 @@ def run_gtk3(Gdk, GLib, Gtk):
             box.pack_end(spin, False, False, 0)
             row.add(box)
             return row
+
+        def _read_style_summary(self) -> str:
+            if not STYLE_FILE.exists():
+                return "尚未累積個人語氣統計（平常打字後會於本機匿名建立 user_style.tsv，絕不保存原文）。"
+            lines = []
+            for raw in STYLE_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+                raw = raw.strip()
+                if not raw or raw.startswith("#"):
+                    continue
+                if "\t" in raw:
+                    k, v = raw.split("\t", 1)
+                    lines.append(f"• {k.strip()}：{v.strip()}")
+                else:
+                    lines.append(f"• {raw}")
+            return "\n".join(lines) if lines else "目前尚無統計項目。"
+
+        def _build_style_page(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(20)
+            box.set_margin_end(20)
+            box.set_margin_top(16)
+            box.set_margin_bottom(16)
+
+            title = Gtk.Label(xalign=0)
+            title.set_markup("<b>個人語氣指紋（100% 離線匿名統計）</b>")
+            box.pack_start(title, False, False, 0)
+
+            desc = Gtk.Label(
+                label="僅於本機記錄標點與語助詞頻率，絕不保存原文、不上傳雲端；供 Ctrl + /「潤飾 → 模仿我的語氣」使用。",
+                xalign=0,
+            )
+            desc.set_line_wrap(True)
+            box.pack_start(desc, False, False, 0)
+
+            self.style_label = Gtk.Label(xalign=0)
+            self.style_label.set_selectable(True)
+            self.style_label.set_line_wrap(True)
+            self.style_label.set_text(self._read_style_summary())
+            box.pack_start(self.style_label, False, False, 0)
+
+            btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            btn_refresh = Gtk.Button(label="重新整理")
+            btn_refresh.connect("clicked", lambda *_: self.style_label.set_text(self._read_style_summary()))
+            btn_reset = Gtk.Button(label="重置語氣指紋")
+
+            def _do_reset(*_):
+                if STYLE_FILE.exists():
+                    STYLE_FILE.unlink()
+                subprocess.run(["fcitx5-remote", "-r"], check=False)
+                self.style_label.set_text(self._read_style_summary())
+
+            btn_reset.connect("clicked", _do_reset)
+            btn_row.pack_start(btn_refresh, False, False, 0)
+            btn_row.pack_start(btn_reset, False, False, 0)
+            box.pack_start(btn_row, False, False, 0)
+
+            box.pack_start(Gtk.Separator(), False, False, 4)
+
+            practice_title = Gtk.Label(xalign=0)
+            practice_title.set_markup("<b>互動試打練習區</b>")
+            box.pack_start(practice_title, False, False, 0)
+
+            practice_hint = Gtk.Label(
+                label="可直接切換 Cedryu Type 在下方試打中英混打（如 vu.bug、d9api）或按 Ctrl + / 叫出小助理測試潤飾與工具。",
+                xalign=0,
+            )
+            practice_hint.set_line_wrap(True)
+            box.pack_start(practice_hint, False, False, 0)
+
+            entry = Gtk.TextView()
+            entry.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_min_content_height(120)
+            scroll.add(entry)
+            box.pack_start(scroll, True, True, 0)
+            return box
 
         def _build_general_page(self):
             scroll = Gtk.ScrolledWindow()

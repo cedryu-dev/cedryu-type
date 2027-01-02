@@ -77,6 +77,9 @@ FCITX_CONFIGURATION(
         this, "CandidatePageSize", "每頁候選字數 / Candidates per Page", 9, fcitx::IntConstrain(5, 9)};
     fcitx::Option<int, fcitx::IntConstrain> feedbackThreshold{
         this, "FeedbackThreshold", "Tab 記憶學習門檻 / Tab Learning Threshold", 2, fcitx::IntConstrain(1, 5)};
+    fcitx::ExternalOption openSettingsApp{
+        this, "OpenSettingsApp", "開啟 Cedryu Type 完整設定（含語氣與試打）/ Open Cedryu Settings",
+        "cedryu-settings"};
 );
 
 namespace {
@@ -295,7 +298,7 @@ ClipStatus runClipboardTool(const char *const argv[], std::string &out) {
 
     constexpr size_t kMaxBytes = 8192;
     char buf[1024];
-    uint64_t deadline = monotonicMs() + 400ULL;
+    uint64_t deadline = monotonicMs() + 180ULL;
     bool timedOut = false;
 
     while (out.size() < kMaxBytes) {
@@ -323,13 +326,24 @@ ClipStatus runClipboardTool(const char *const argv[], std::string &out) {
             break;
         }
     }
+    const bool truncated = (!timedOut && out.size() >= kMaxBytes);
     ::close(fds[0]);
-    if (timedOut) {
+    if (timedOut || truncated) {
         ::kill(pid, SIGKILL);
     }
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (timedOut) return ClipStatus::Empty;
+    if (timedOut) {
+        out.clear();
+        return ClipStatus::Empty;
+    }
+    if (out.find('\0') != std::string::npos) {
+        out.clear();
+        return ClipStatus::Empty;
+    }
+    if (truncated) {
+        return out.empty() ? ClipStatus::Empty : ClipStatus::Ok;
+    }
     if (WIFEXITED(status)) {
         int code = WEXITSTATUS(status);
         if (code == 127) return ClipStatus::Unavailable;
@@ -342,21 +356,33 @@ ClipStatus runClipboardTool(const char *const argv[], std::string &out) {
 ClipStatus readClipboardLinux(std::string &out) {
     bool hasWayland = false;
     if (const char *wd = std::getenv("WAYLAND_DISPLAY"); wd && wd[0] != '\0') hasWayland = true;
+    bool hasX11 = false;
+    if (const char *disp = std::getenv("DISPLAY"); disp && disp[0] != '\0') hasX11 = true;
 
     bool sawAnyTool = false;
     if (hasWayland && findExecutableInPath("wl-paste")) {
         sawAnyTool = true;
-        const char *const argv[] = { "wl-paste", "--no-newline", nullptr };
-        ClipStatus st = runClipboardTool(argv, out);
+        const char *const argvUtf8[] = { "wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8", nullptr };
+        ClipStatus st = runClipboardTool(argvUtf8, out);
         if (st == ClipStatus::Ok) return st;
+        const char *const argvPlain[] = { "wl-paste", "--no-newline", "--type", "text/plain", nullptr };
+        st = runClipboardTool(argvPlain, out);
+        if (st == ClipStatus::Ok) return st;
+        if (st == ClipStatus::Empty) {
+            out.clear();
+            return ClipStatus::Empty;
+        }
     }
-    if (findExecutableInPath("xclip")) {
+    if (hasX11 && findExecutableInPath("xclip")) {
         sawAnyTool = true;
-        const char *const argv[] = { "xclip", "-o", "-selection", "clipboard", nullptr };
-        ClipStatus st = runClipboardTool(argv, out);
+        const char *const argvUtf8[] = { "xclip", "-o", "-selection", "clipboard", "-t", "UTF8_STRING", nullptr };
+        ClipStatus st = runClipboardTool(argvUtf8, out);
+        if (st == ClipStatus::Ok) return st;
+        const char *const argvFallback[] = { "xclip", "-o", "-selection", "clipboard", nullptr };
+        st = runClipboardTool(argvFallback, out);
         if (st == ClipStatus::Ok) return st;
     }
-    if (findExecutableInPath("xsel")) {
+    if (hasX11 && findExecutableInPath("xsel")) {
         sawAnyTool = true;
         const char *const argv[] = { "xsel", "-ob", nullptr };
         ClipStatus st = runClipboardTool(argv, out);
@@ -364,7 +390,7 @@ ClipStatus readClipboardLinux(std::string &out) {
     }
     if (!hasWayland && findExecutableInPath("wl-paste")) {
         sawAnyTool = true;
-        const char *const argv[] = { "wl-paste", "--no-newline", nullptr };
+        const char *const argv[] = { "wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8", nullptr };
         ClipStatus st = runClipboardTool(argv, out);
         if (st == ClipStatus::Ok) return st;
     }
@@ -409,19 +435,23 @@ std::string resolveConfigDirLinux() {
 }
 
 std::string openSettingsLinux(bool isGuide) {
+    if (findExecutableInPath("cedryu-settings")) {
+        const char *const argv[] = { "cedryu-settings", isGuide ? "--guide" : nullptr, nullptr };
+        spawnDetached(argv);
+        return isGuide ? "正在開啟 Cedryu Type 語氣與試打教學頁"
+                       : "正在開啟 Cedryu Type 設定視窗";
+    }
     if (findExecutableInPath("fcitx5-configtool")) {
         const char *const argv[] = { "fcitx5-configtool", nullptr };
         spawnDetached(argv);
-        return isGuide ? "已開啟 Fcitx 5 設定（完整互動教學頁目前僅支援 Windows）"
-                       : "正在開啟 Fcitx 5 設定視窗";
+        return "找不到 cedryu-settings，已改開 Fcitx 5 設定視窗";
     }
     if (findExecutableInPath("fcitx5-config-qt")) {
         const char *const argv[] = { "fcitx5-config-qt", nullptr };
         spawnDetached(argv);
-        return isGuide ? "已開啟 Fcitx 5 設定（完整互動教學頁目前僅支援 Windows）"
-                       : "正在開啟 Fcitx 5 設定視窗";
+        return "找不到 cedryu-settings，已改開 Fcitx 5 設定視窗";
     }
-    return "找不到 fcitx5-configtool，請由系統設定開啟輸入法設定";
+    return "找不到 cedryu-settings 或 fcitx5-configtool";
 }
 
 std::string openConfigDirLinux() {
@@ -665,17 +695,27 @@ void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factor
     panel.reset();
 
     if (out->preedit_text && out->preedit_text[0] != '\0') {
-        fcitx::Text preedit(out->preedit_text, fcitx::TextFormatFlag::Underline);
-        int cursor = (out->cursor_pos >= 0) ? out->cursor_pos : static_cast<int>(preedit.textLength());
-        preedit.setCursor(cursor);
-
-        if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
-            panel.setClientPreedit(preedit);
+        std::string preeditStr(out->preedit_text);
+        const bool isAssistantHeader =
+            preeditStr.rfind("🤖", 0) == 0 ||
+            preeditStr.find("Cedryu 小助理") != std::string::npos;
+        if (isAssistantHeader) {
+            panel.setAuxUp(fcitx::Text(preeditStr));
+            panel.setAuxDown(fcitx::Text("←→ 切分頁 · ↑↓ / 1-9 選取 · Esc 關閉"));
         } else {
-            panel.setPreedit(preedit);
-        }
+            fcitx::Text preedit(preeditStr, fcitx::TextFormatFlag::Underline);
+            int cursor = (out->cursor_pos >= 0) ? out->cursor_pos : static_cast<int>(preedit.textLength());
+            preedit.setCursor(cursor);
 
-        if (out->candidate_count > 0 && out->candidates) {
+            if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
+                panel.setClientPreedit(preedit);
+            } else {
+                panel.setPreedit(preedit);
+            }
+        }
+    }
+
+    if (out->candidate_count > 0 && out->candidates) {
             int clamped = std::clamp(pageSize, 5, 9);
             auto list = std::make_unique<fcitx::CommonCandidateList>();
             list->setPageSize(clamped);
@@ -699,7 +739,6 @@ void applyOutput(fcitx::InputContext *ic, fcitx::FactoryFor<CedryuState> *factor
                                 : 0;
             list->setGlobalCursorIndex(highlight);
             panel.setCandidateList(std::move(list));
-        }
     }
 
     if (!toastMsg.empty()) {
