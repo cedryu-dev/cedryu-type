@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/install
 
 ## Windows 安裝（早期預覽版）
 
-> **狀態說明**：Windows 原生 TSF 輸入法目前已提供可用安裝檔，但尚未經過大量實機驗證，屬於早期預覽階段。Winget 套件清單目前仍在 `microsoft/winget-pkgs` 排隊審核中（尚未開放 `winget install`），現階段請直接下載安裝檔。
+> **狀態說明**：Windows 原生 TSF 輸入法目前已提供可用安裝檔，但尚未經過大量實機驗證，屬於早期預覽階段。目前已正式上架 Winget，可直接使用 `winget install Cedryu.CedryuType` 安裝（或從 GitHub Releases 下載）。
 
 ### 方式一：直接下載安裝檔
 1. 前往 [v0.8.0 Release 頁面](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.8.0) 下載 **`cedryu-type-setup-x64.exe`**（支援 Windows 10 / 11 64 位元；會安裝至 `C:\Program Files\CedryuType\` 並自動註冊繁體中文輸入法）。

@@ -25,7 +25,7 @@ Press **`Ctrl + Space`** to start typing immediately.
 <!-- cedryu-windows-install:start -->
 ### Windows (Early Preview)
 
-> **Status**: A native Windows TSF input method installer is available as an early preview and has not yet undergone extensive real-device testing. The Winget package manifest is currently awaiting review in `microsoft/winget-pkgs` (`winget install` is not yet available), so please install directly from GitHub Releases in the meantime.
+> **Status**: A native Windows TSF input method installer is available as an early preview and has not yet undergone extensive real-device testing. It is now published on Winget — install with `winget install Cedryu.CedryuType` (or download directly from GitHub Releases).
 
 #### Option 1: Direct Installer Download
 1. Download **`cedryu-type-setup-x64.exe`** from the [v0.8.0 Release page](https://github.com/cedryu-dev/cedryu-type/releases/tag/v0.8.0) (Windows 10 / 11, 64-bit; installs to `C:\Program Files\CedryuType\` and automatically registers the Traditional Chinese TSF profile).
