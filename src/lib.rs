@@ -387,6 +387,7 @@ pub struct CedryuRuntimeConfig {
     pub enable_quick_punctuation: bool,
     pub candidate_page_size: u32,
     pub feedback_threshold: u32,
+    pub enable_japanese: bool,
 }
 
 impl Default for CedryuRuntimeConfig {
@@ -402,6 +403,7 @@ impl Default for CedryuRuntimeConfig {
             enable_quick_punctuation: true,
             candidate_page_size: 9,
             feedback_threshold: 2,
+            enable_japanese: true,
         }
     }
 }
@@ -1686,7 +1688,7 @@ fn split_zhuyin_and_english(token: &str) -> Option<(&str, &str)> {
         || is_user_word(&low)
         || dict.has_prefix(&low)
         || (low.bytes().all(|b| b.is_ascii_lowercase()) && !dict.suggest_typos(&low, 1).is_empty())
-        || japanese::is_strong_japanese_romaji(&low, false)
+        || (current_config().enable_japanese && japanese::is_strong_japanese_romaji(&low, false))
     {
         return None;
     }
@@ -1748,7 +1750,7 @@ fn split_toneless_zhuyin_syllables(token: &str, for_tone_key: bool) -> Option<Ve
         || (!for_tone_key
             && low.bytes().all(|b| b.is_ascii_lowercase())
             && !dict.suggest_typos(&low, 1).is_empty())
-        || japanese::is_strong_japanese_romaji(&low, false)
+        || (current_config().enable_japanese && japanese::is_strong_japanese_romaji(&low, false))
     {
         return None;
     }
@@ -1892,14 +1894,23 @@ impl Classifier {
         let low = raw.to_ascii_lowercase();
         let threshold = cfg.feedback_threshold.max(1);
         if let Some(&(zh, en, jp)) = self.bias.get(&low) {
-            if jp >= zh.saturating_add(threshold) && jp >= en.saturating_add(threshold) {
-                return InputLang::Japanese;
-            }
-            if en >= zh.saturating_add(threshold) && en >= jp.saturating_add(threshold) {
-                return InputLang::English;
-            }
-            if zh >= en.saturating_add(threshold) && zh >= jp.saturating_add(threshold) {
-                return InputLang::Zhuyin;
+            if cfg.enable_japanese {
+                if jp >= zh.saturating_add(threshold) && jp >= en.saturating_add(threshold) {
+                    return InputLang::Japanese;
+                }
+                if en >= zh.saturating_add(threshold) && en >= jp.saturating_add(threshold) {
+                    return InputLang::English;
+                }
+                if zh >= en.saturating_add(threshold) && zh >= jp.saturating_add(threshold) {
+                    return InputLang::Zhuyin;
+                }
+            } else {
+                if en >= zh.saturating_add(threshold) {
+                    return InputLang::English;
+                }
+                if zh >= en.saturating_add(threshold) {
+                    return InputLang::Zhuyin;
+                }
             }
         }
         let has_en = EnglishDict::global().word_rank(&low).is_some()
@@ -1919,8 +1930,10 @@ impl Classifier {
             ctx.english_streak
         };
         let bigram = smart_context::evaluate_bigram(ctx.before_str(), &low, has_en, effective_profile);
-        let in_jp_ctx = ctx.kana_tail || (!after_sentence_end && ctx.jp_streak > 0) || bigram.jp_boost >= 50;
-        if in_jp_ctx
+        let in_jp_ctx = cfg.enable_japanese
+            && (ctx.kana_tail || (!after_sentence_end && ctx.jp_streak > 0) || bigram.jp_boost >= 50);
+        if cfg.enable_japanese
+            && in_jp_ctx
             && ctx.english_streak == 0
             && bigram.en_boost < 60
             && !ctx.in_zhuyin_buffer
@@ -1928,7 +1941,8 @@ impl Classifier {
         {
             return InputLang::Japanese;
         }
-        if japanese::is_strong_japanese_romaji(&low, has_en)
+        if cfg.enable_japanese
+            && japanese::is_strong_japanese_romaji(&low, has_en)
             && (!ctx.in_zhuyin_buffer || parse_bopomofo(&low).is_none())
         {
             return InputLang::Japanese;
@@ -2548,7 +2562,8 @@ impl CedryuSession {
                         self.token_cands.push(TokenCandidate::RawZhuyin(zh));
                     }
                 }
-                if !ctx.in_zhuyin_buffer
+                if cfg.enable_japanese
+                    && !ctx.in_zhuyin_buffer
                     && self.token_cands.len() < max_cands
                     && self.token.chars().all(|c| c.is_ascii_alphabetic())
                     && japanese::is_contextual_japanese_particle(&self.token.to_ascii_lowercase())
@@ -2577,7 +2592,7 @@ impl CedryuSession {
                         self.token_cands.push(TokenCandidate::Completion(cased));
                     }
                 }
-                if !ctx.in_zhuyin_buffer && self.token.chars().all(|c| c.is_ascii_alphabetic()) {
+                if cfg.enable_japanese && !ctx.in_zhuyin_buffer && self.token.chars().all(|c| c.is_ascii_alphabetic()) {
                     for jp in japanese::build_japanese_candidates(&self.token, 2) {
                         if self.token_cands.len() < max_cands {
                             self.token_cands.push(TokenCandidate::Japanese(jp));
@@ -3262,8 +3277,9 @@ impl CedryuSession {
                     let flipped = if cur == InputLang::English {
                         if parse_bopomofo(&self.token).is_some() {
                             InputLang::Zhuyin
-                        } else if japanese::is_strong_japanese_romaji(&low_tok, false)
-                            || japanese::is_contextual_japanese_particle(&low_tok)
+                        } else if cfg.enable_japanese
+                            && (japanese::is_strong_japanese_romaji(&low_tok, false)
+                                || japanese::is_contextual_japanese_particle(&low_tok))
                         {
                             InputLang::Japanese
                         } else {
@@ -4191,5 +4207,37 @@ mod assistant_bubble_tests {
         );
         assert!(!url_skip.ok);
         assert!(url_skip.output.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod bilingual_mode_tests {
+    use super::*;
+
+    #[test]
+    fn bilingual_mode_blocks_japanese_classify() {
+        let mut cfg = CedryuRuntimeConfig::default();
+        cfg.enable_japanese = true;
+        let mut s = CedryuSession::new();
+        s.clf = Classifier::in_memory();
+        s.reset();
+        let ctx = s.context_hint();
+
+        assert_eq!(s.clf.classify("arigatou", true, cfg, ctx), InputLang::Japanese);
+
+        let mut jp_ctx = ctx;
+        jp_ctx.kana_tail = true;
+        jp_ctx.jp_streak = 3;
+        assert_eq!(s.clf.classify("wa", true, cfg, jp_ctx), InputLang::Japanese);
+
+        for _ in 0..5 {
+            s.clf.record("neko", InputLang::Japanese);
+        }
+        assert_eq!(s.clf.classify("neko", true, cfg, ctx), InputLang::Japanese);
+
+        cfg.enable_japanese = false;
+        assert_ne!(s.clf.classify("arigatou", true, cfg, ctx), InputLang::Japanese);
+        assert_ne!(s.clf.classify("wa", true, cfg, jp_ctx), InputLang::Japanese);
+        assert_ne!(s.clf.classify("neko", true, cfg, ctx), InputLang::Japanese);
     }
 }

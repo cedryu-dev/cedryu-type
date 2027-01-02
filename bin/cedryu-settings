@@ -18,6 +18,7 @@ PREFS_FILE = CEDRYU_DIR / "user_prefs.tsv"
 STYLE_FILE = CEDRYU_DIR / "user_style.tsv"
 
 DEFAULTS = {
+    "LanguageMode": "Trilingual",
     "VerticalCandidateList": True,
     "AutoSwitchEnglish": True,
     "EnableAutocomplete": True,
@@ -105,6 +106,8 @@ def load_ini():
             continue
         if isinstance(DEFAULTS[k], bool):
             cfg[k] = v.lower() in ("true", "1", "yes")
+        elif isinstance(DEFAULTS[k], str):
+            cfg[k] = "Bilingual" if v.lower() in ("bilingual", "zh-en", "zh_en", "2") else "Trilingual"
         else:
             try:
                 cfg[k] = int(v)
@@ -119,6 +122,7 @@ def save_ini(cfg):
     FCITX_CONF.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "# Cedryu Type 設定檔（由 Cedryu Type 專屬設定視窗自動維護）",
+        f"LanguageMode={'Bilingual' if cfg.get('LanguageMode') == 'Bilingual' else 'Trilingual'}",
         f"VerticalCandidateList={'True' if cfg['VerticalCandidateList'] else 'False'}",
         f"AutoSwitchEnglish={'True' if cfg['AutoSwitchEnglish'] else 'False'}",
         f"EnableAutocomplete={'True' if cfg['EnableAutocomplete'] else 'False'}",
@@ -399,6 +403,48 @@ def run_gtk4(Gdk, GLib, Gtk):
             self.status_label.set_text(get_status_text(4))
             return False
 
+        def _on_lang_mode_changed(self, widget, *_args):
+            if getattr(self, "_loading", False):
+                return
+            self.cfg["LanguageMode"] = "Trilingual" if widget.get_selected() == 0 else "Bilingual"
+            save_ini(self.cfg)
+            reload_fcitx()
+            self._flash_status("✅ 設定已儲存並即時套用")
+
+        def _make_lang_mode_row(self):
+            row = Gtk.ListBoxRow()
+            row.set_activatable(False)
+            row.set_selectable(False)
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(10)
+            box.set_margin_bottom(10)
+
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            text_box.set_hexpand(True)
+            t = Gtk.Label(xalign=0)
+            t.set_markup("<b>語言模式</b>")
+            d = Gtk.Label(
+                label="三語模式自動判斷中／英／日；切為雙語（中／英）時完全略過日文轉換與候選",
+                xalign=0,
+                wrap=True,
+            )
+            d.add_css_class("dim-label")
+            text_box.append(t)
+            text_box.append(d)
+
+            combo = Gtk.DropDown.new_from_strings(["三語（中／英／日）", "雙語（中／英）"])
+            combo.set_valign(Gtk.Align.CENTER)
+            combo.set_selected(1 if self.cfg.get("LanguageMode") == "Bilingual" else 0)
+            combo.connect("notify::selected", self._on_lang_mode_changed)
+            self._lang_combo = combo
+
+            box.append(text_box)
+            box.append(combo)
+            row.set_child(box)
+            return row
+
         def _make_switch_row(self, key, title, desc):
             row = Gtk.ListBoxRow()
             row.set_activatable(False)
@@ -557,6 +603,7 @@ def run_gtk4(Gdk, GLib, Gtk):
             lb1.set_selection_mode(Gtk.SelectionMode.NONE)
             lb1.set_show_separators(True)
             lb1.add_css_class("card-list")
+            lb1.append(self._make_lang_mode_row())
             for key, title, desc in SWITCH_ITEMS:
                 lb1.append(self._make_switch_row(key, title, desc))
             vbox.append(lb1)
@@ -724,6 +771,8 @@ def run_gtk4(Gdk, GLib, Gtk):
             save_ini(self.cfg)
             reload_fcitx()
             self._loading = True
+            if getattr(self, "_lang_combo", None) is not None:
+                self._lang_combo.set_selected(0)
             for k, sw in self._switches.items():
                 sw.set_active(bool(self.cfg[k]))
             for k, spin in self._spins.items():
@@ -956,6 +1005,48 @@ def run_gtk3(Gdk, GLib, Gtk):
             self.status_label.set_text(get_status_text(3))
             return False
 
+        def _on_lang_mode_changed(self, widget, *_args):
+            if getattr(self, "_loading", False):
+                return
+            self.cfg["LanguageMode"] = "Trilingual" if widget.get_active() == 0 else "Bilingual"
+            save_ini(self.cfg)
+            reload_fcitx()
+            self._flash_status("✅ 設定已儲存並即時套用")
+
+        def _make_lang_mode_row(self):
+            row = Gtk.ListBoxRow()
+            row.set_activatable(False)
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(10)
+            box.set_margin_bottom(10)
+
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            t = Gtk.Label(xalign=0)
+            t.set_markup("<b>語言模式</b>")
+            d = Gtk.Label(
+                label="三語模式自動判斷中／英／日；切為雙語（中／英）時完全略過日文轉換與候選",
+                xalign=0,
+            )
+            d.set_line_wrap(True)
+            d.get_style_context().add_class("dim-label")
+            text_box.pack_start(t, False, False, 0)
+            text_box.pack_start(d, False, False, 0)
+
+            combo = Gtk.ComboBoxText()
+            combo.append_text("三語（中／英／日）")
+            combo.append_text("雙語（中／英）")
+            combo.set_valign(Gtk.Align.CENTER)
+            combo.set_active(1 if self.cfg.get("LanguageMode") == "Bilingual" else 0)
+            combo.connect("changed", self._on_lang_mode_changed)
+            self._lang_combo = combo
+
+            box.pack_start(text_box, True, True, 0)
+            box.pack_end(combo, False, False, 0)
+            row.add(box)
+            return row
+
         def _make_switch_row(self, key, title, desc):
             row = Gtk.ListBoxRow()
             row.set_activatable(False)
@@ -1107,6 +1198,7 @@ def run_gtk3(Gdk, GLib, Gtk):
             lb1 = Gtk.ListBox()
             lb1.set_selection_mode(Gtk.SelectionMode.NONE)
             lb1.get_style_context().add_class("card-list")
+            lb1.add(self._make_lang_mode_row())
             for key, title, desc in SWITCH_ITEMS:
                 lb1.add(self._make_switch_row(key, title, desc))
             vbox.pack_start(lb1, False, False, 0)
@@ -1262,6 +1354,8 @@ def run_gtk3(Gdk, GLib, Gtk):
             save_ini(self.cfg)
             reload_fcitx()
             self._loading = True
+            if getattr(self, "_lang_combo", None) is not None:
+                self._lang_combo.set_active(0)
             for k, sw in self._switches.items():
                 sw.set_active(bool(self.cfg[k]))
             for k, spin in self._spins.items():

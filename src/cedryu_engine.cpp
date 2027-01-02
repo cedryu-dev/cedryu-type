@@ -5,6 +5,7 @@
 #include "cedryu_core.h"
 
 #include <fcitx-config/configuration.h>
+#include <fcitx-config/enum.h>
 #include <fcitx-config/iniparser.h>
 #include <fcitx-config/option.h>
 #include <fcitx-utils/event.h>
@@ -55,8 +56,13 @@ static std::string utf8TailBeforeCursor(const std::string &text, size_t cursorCh
     return text.substr(startByte, i - startByte);
 }
 
+FCITX_CONFIG_ENUM(CedryuLanguageMode, Trilingual, Bilingual);
+
 FCITX_CONFIGURATION(
     CedryuConfig,
+    fcitx::Option<CedryuLanguageMode> languageMode{
+        this, "LanguageMode", "語言模式（Trilingual=三語中英日 / Bilingual=雙語中英）/ Language Mode",
+        CedryuLanguageMode::Trilingual};
     fcitx::Option<bool> verticalCandidateList{
         this, "VerticalCandidateList", "直式候選字視窗（預設開啟）/ Vertical Candidate List", true};
     fcitx::Option<bool> autoSwitchEnglish{
@@ -903,6 +909,7 @@ private:
         cfg.enable_quick_punctuation = config_.enableQuickPunctuation.value();
         cfg.candidate_page_size = static_cast<uint32_t>(config_.candidatePageSize.value());
         cfg.feedback_threshold = static_cast<uint32_t>(config_.feedbackThreshold.value());
+        cfg.enable_japanese = (config_.languageMode.value() == CedryuLanguageMode::Trilingual);
         cedryu_set_config(cfg);
     }
 

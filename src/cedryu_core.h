@@ -55,6 +55,7 @@ typedef struct CedryuRuntimeConfig {
     bool enable_quick_punctuation;
     uint32_t candidate_page_size;
     uint32_t feedback_threshold;
+    bool enable_japanese;
 } CedryuRuntimeConfig;
 
 typedef struct CedryuSession CedryuSession;

@@ -2257,6 +2257,7 @@ private:
             cfg.enable_quick_punctuation = wcfg_.enable_quick_punctuation;
             cfg.candidate_page_size = static_cast<decltype(cfg.candidate_page_size)>(wcfg_.candidate_page_size);
             cfg.feedback_threshold = static_cast<decltype(cfg.feedback_threshold)>(wcfg_.feedback_threshold);
+            cfg.enable_japanese = wcfg_.enable_japanese;
             core_.set_config(cfg);
         }
     }

@@ -43,6 +43,7 @@ struct WinConfig {
     bool enable_quick_punctuation = true;
     uint32_t candidate_page_size = 9;
     uint32_t feedback_threshold = 2;
+    bool enable_japanese = true;
 
     // Windows 前端外觀與遊戲防吃鍵設定
     int theme_mode = 0;                 // 0=跟隨系統, 1=淺色毛玻璃, 2=深色毛玻璃
@@ -169,6 +170,12 @@ inline WinConfig load_win_config(const std::wstring &path = get_config_path()) {
         else if (key == "EnableQuickPunctuation") cfg.enable_quick_punctuation = parse_bool_val(val, cfg.enable_quick_punctuation);
         else if (key == "CandidatePageSize") cfg.candidate_page_size = static_cast<uint32_t>(parse_int_val(val, 9, 5, 9));
         else if (key == "FeedbackThreshold") cfg.feedback_threshold = static_cast<uint32_t>(parse_int_val(val, 2, 1, 10));
+        else if (key == "LanguageMode") {
+            std::string m = val;
+            for (char &c : m) { if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a'); }
+            cfg.enable_japanese = !(m == "bilingual" || m == "zh-en" || m == "zh_en" || m == "2");
+        }
+        else if (key == "EnableJapanese") cfg.enable_japanese = parse_bool_val(val, cfg.enable_japanese);
         else if (key == "ThemeMode") cfg.theme_mode = parse_int_val(val, 0, 0, 2);
         else if (key == "ShiftToggleMode") cfg.shift_toggle_mode = parse_int_val(val, 1, 0, 3);
         else if (key == "DefaultEnglishMode") cfg.default_english_mode = parse_bool_val(val, cfg.default_english_mode);
@@ -208,6 +215,7 @@ inline bool save_win_config(const WinConfig &cfg, const std::wstring &path = get
         "AutoSwitchEnglish=%s\r\n"
         "AutoSpaceZhEn=%s\r\n"
         "FeedbackThreshold=%u\r\n"
+        "LanguageMode=%s\r\n"
         "AutoCheckUpdates=%s\r\n"
         "LastUpdateCheckUnix=%lld\r\n",
         bstr(cfg.vertical_candidate_list),
@@ -226,6 +234,7 @@ inline bool save_win_config(const WinConfig &cfg, const std::wstring &path = get
         bstr(cfg.auto_switch_english),
         bstr(cfg.auto_space_zh_en),
         cfg.feedback_threshold,
+        cfg.enable_japanese ? "Trilingual" : "Bilingual",
         bstr(cfg.auto_check_updates),
         static_cast<long long>(cfg.last_update_check_unix));
     if (len <= 0) return false;

@@ -65,6 +65,7 @@ enum CtrlId : int {
     ID_CHK_AUTO_ENG = 305,
     ID_CHK_AUTO_SPACE = 306,
     ID_CHK_SMART_HELPERS = 307,
+    ID_CB_LANG_MODE = 308,
     ID_LBL_STYLE_SUMMARY = 310,
     ID_LBL_STYLE_PRIVACY = 311,
     ID_BTN_RESET_STYLE = 312,
@@ -432,7 +433,7 @@ private:
         cbOrientation_ = cbTheme_ = cbPageSize_ = chkToast_ = nullptr;
         cbShiftMode_ = chkGameFull_ = chkRememberMode_ = chkDefaultEng_ = nullptr;
         chkQuickPunct_ = chkSmartPunct_ = chkAutoComplete_ = chkTypo_ = nullptr;
-        chkAutoEng_ = chkAutoSpace_ = chkSmartHelpers_ = nullptr;
+        chkAutoEng_ = chkAutoSpace_ = chkSmartHelpers_ = cbLangMode_ = nullptr;
         lblStyleSummary_ = lblStylePrivacy_ = btnResetStyle_ = nullptr;
         edtSandbox_ = btnClearSandbox_ = nullptr;
         lblCurVer_ = chkAutoCheckUpdate_ = nullptr;
@@ -501,6 +502,9 @@ private:
             cfg_.remember_mode_across_apps = (SendMessageW(chkRememberMode_, BM_GETCHECK, 0, 0) == BST_CHECKED);
             cfg_.default_english_mode = (SendMessageW(chkDefaultEng_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         } else if (active_tab_ == 1 && chkQuickPunct_) {
+            if (cbLangMode_) {
+                cfg_.enable_japanese = (SendMessageW(cbLangMode_, CB_GETCURSEL, 0, 0) != 1);
+            }
             cfg_.enable_quick_punctuation = (SendMessageW(chkQuickPunct_, BM_GETCHECK, 0, 0) == BST_CHECKED);
             cfg_.smart_punctuation = (SendMessageW(chkSmartPunct_, BM_GETCHECK, 0, 0) == BST_CHECKED);
             cfg_.enable_autocomplete = (SendMessageW(chkAutoComplete_, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -603,11 +607,15 @@ private:
             SendMessageW(chkRememberMode_, BM_SETCHECK, cfg_.remember_mode_across_apps ? BST_CHECKED : BST_UNCHECKED, 0);
             SendMessageW(chkDefaultEng_, BM_SETCHECK, cfg_.default_english_mode ? BST_CHECKED : BST_UNCHECKED, 0);
         } else if (active_tab_ == 1) {
-            // 卡片 1：智慧輸入與三語判斷
-            card1_ = RECT{ contentL, bodyTop, contentR, bodyTop + S(216) };
-            int y = card1_.top + S(42);
+            // 卡片 1：智慧輸入與語言模式
+            card1_ = RECT{ contentL, bodyTop, contentR, bodyTop + S(218) };
+            int y = card1_.top + S(40);
             int halfW = (contentW - innerPad * 2 - S(14)) / 2;
-            chkAutoEng_ = make_check(L"免按 Shift 三語自動判斷", ID_CHK_AUTO_ENG,
+            make_label(L"語言模式", contentL + innerPad, y + S(4), labelW, S(22), fontBody_);
+            cbLangMode_ = make_combo(ID_CB_LANG_MODE, comboX, y, comboW,
+                                     { L"三語（中／英／日）", L"雙語（中／英）" });
+            y += S(34);
+            chkAutoEng_ = make_check(L"免按 Shift 自動切換語言", ID_CHK_AUTO_ENG,
                                      contentL + innerPad, y, halfW, S(24));
             chkAutoComplete_ = make_check(L"Tab 英文自動補全與快捷詞", ID_CHK_AUTOCOMPLETE,
                                           contentL + innerPad + halfW + S(14), y, halfW, S(24));
@@ -631,6 +639,7 @@ private:
             SendMessageW(chkSmartPunct_, BM_SETCHECK, cfg_.smart_punctuation ? BST_CHECKED : BST_UNCHECKED, 0);
             SendMessageW(chkQuickPunct_, BM_SETCHECK, cfg_.enable_quick_punctuation ? BST_CHECKED : BST_UNCHECKED, 0);
             SendMessageW(chkSmartHelpers_, BM_SETCHECK, cfg_.smart_helpers ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(cbLangMode_, CB_SETCURSEL, cfg_.enable_japanese ? 0 : 1, 0);
             SendMessageW(chkAutoSpace_, BM_SETCHECK, cfg_.auto_space_zh_en ? BST_CHECKED : BST_UNCHECKED, 0);
 
             // 卡片 2：個人語氣指紋（小助理「潤飾」分頁使用）
@@ -1480,6 +1489,7 @@ private:
     HWND chkAutoEng_ = nullptr;
     HWND chkAutoSpace_ = nullptr;
     HWND chkSmartHelpers_ = nullptr;
+    HWND cbLangMode_ = nullptr;
     HWND lblStyleSummary_ = nullptr;
     HWND lblStylePrivacy_ = nullptr;
     HWND btnResetStyle_ = nullptr;
