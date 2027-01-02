@@ -261,8 +261,8 @@ def open_fcitx_config():
 
 
 def run_enable_fcitx():
-    if shutil.which("cedryu-ctl"):
-        subprocess.run(["cedryu-ctl", "enable"], check=False)
+    if shutil.which("cedryu-type-ctl"):
+        subprocess.run(["cedryu-type-ctl", "enable"], check=False)
     else:
         reload_fcitx(full_restart=True)
 

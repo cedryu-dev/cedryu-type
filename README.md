@@ -49,18 +49,18 @@ Start-Process $out -Verb RunAs -Wait
 - **Licensing**: Licensed under `GPL-3.0-or-later`. Full license texts and third-party notices (`LICENSE`, `THIRD_PARTY_NOTICES.md`, and `LICENSES\LGPL-2.1.txt`) are bundled in the installation directory.
 <!-- cedryu-windows-install:end -->
 
-## Settings & Management (`cedryu-ctl`)
+## Settings & Management (`cedryu-type-ctl`)
 
-Open **"Cedryu Type Settings"** from your desktop app menu, or run `cedryu-ctl` in your terminal:
+Open **"Cedryu Type Settings"** from your desktop app menu, or run `cedryu-type-ctl` in your terminal:
 
 | Command | Action |
 | :--- | :--- |
-| `cedryu-ctl` | Open interactive settings & management menu |
-| `cedryu-ctl gui` | Jump straight to the `fcitx5-configtool` settings page |
-| `cedryu-ctl snippets` | Edit custom shortcuts (`~/.config/cedryu-type/snippets.tsv`) with auto-reload |
-| `cedryu-ctl doctor` | Verify Fcitx 5, module status, and dictionary counts |
-| `cedryu-ctl update` | Update to the latest version in one step |
-| `cedryu-ctl uninstall` | Cleanly uninstall Cedryu Type |
+| `cedryu-type-ctl` | Open interactive settings & management menu |
+| `cedryu-type-ctl gui` | Jump straight to the `fcitx5-configtool` settings page |
+| `cedryu-type-ctl snippets` | Edit custom shortcuts (`~/.config/cedryu-type/snippets.tsv`) with auto-reload |
+| `cedryu-type-ctl doctor` | Verify Fcitx 5, module status, and dictionary counts |
+| `cedryu-type-ctl update` | Update to the latest version in one step |
+| `cedryu-type-ctl uninstall` | Cleanly uninstall Cedryu Type |
 
 ## Features
 - **Zero-Shift Trilingual Auto Switching (Zhuyin / English / Japanese)**: Context-aware switching across Zhuyin, English (10,000+ words), and Japanese Romaji (auto Kana/Kanji conversion with contextual particle detection such as `wa`, `wo`, `no`, `to`, `ni`, `de`, `ga`, `mo`, `ka`, `ne`, `yo`, `desu`, `masu`) on standard US QWERTY (`KB_DEFAULT`).

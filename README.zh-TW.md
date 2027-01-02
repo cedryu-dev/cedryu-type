@@ -48,18 +48,18 @@ Start-Process $out -Verb RunAs -Wait
 - **解除安裝**：開啟 Windows **設定 → 應用程式 → 已安裝的應用程式**，移除 **Cedryu Type** 即可清除檔案並取消註冊輸入法。
 - **授權說明**：本專案採 `GPL-3.0-or-later`，安裝目錄內附帶 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與 `LICENSES\LGPL-2.1.txt`。
 
-## 設定與管理（`cedryu-ctl`）
+## 設定與管理（`cedryu-type-ctl`）
 
-從桌面應用程式選單開啟 **「Cedryu Type Settings」**，或在終端機執行 `cedryu-ctl`：
+從桌面應用程式選單開啟 **「Cedryu Type Settings」**，或在終端機執行 `cedryu-type-ctl`：
 
 | 指令 | 功能 |
 | :--- | :--- |
-| `cedryu-ctl` | 開啟互動式設定與管理選單 |
-| `cedryu-ctl gui` | 直接開啟 `fcitx5-configtool` 設定頁面 |
-| `cedryu-ctl snippets` | 編輯自訂片語（`~/.config/cedryu-type/snippets.tsv`）並自動重新載入 |
-| `cedryu-ctl doctor` | 檢查 Fcitx 5、模組狀態與字典收錄數量 |
-| `cedryu-ctl update` | 一鍵更新至最新版本 |
-| `cedryu-ctl uninstall` | 完整移除 Cedryu Type |
+| `cedryu-type-ctl` | 開啟互動式設定與管理選單 |
+| `cedryu-type-ctl gui` | 直接開啟 `fcitx5-configtool` 設定頁面 |
+| `cedryu-type-ctl snippets` | 編輯自訂片語（`~/.config/cedryu-type/snippets.tsv`）並自動重新載入 |
+| `cedryu-type-ctl doctor` | 檢查 Fcitx 5、模組狀態與字典收錄數量 |
+| `cedryu-type-ctl update` | 一鍵更新至最新版本 |
+| `cedryu-type-ctl uninstall` | 完整移除 Cedryu Type |
 
 ## 功能特色
 - **免按 Shift 三語自動切換（注音／英文／日文）**：適用標準美式鍵盤配置（`KB_DEFAULT`），依語境自動切換注音、英文（10,000+ 單字）與日文羅馬字（自動轉假名與常用漢字，支援 `wa`、`wo`、`no`、`to`、`ni`、`de`、`ga`、`mo`、`ka`、`ne`、`yo`、`desu`、`masu` 等助詞語境判斷）。

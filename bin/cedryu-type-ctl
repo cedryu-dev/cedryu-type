@@ -8,6 +8,41 @@ RAW_INSTALL_URL="https://raw.githubusercontent.com/cedryu-dev/cedryu-type/main/i
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/cedryu-type"
 FCITX_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5"
 PROFILE_FILE="${FCITX_DIR}/profile"
+CEDRYU_OS_TOML="/etc/cedryu/cedryu.toml"
+
+is_immutable_system() {
+    if [ -e "${CEDRYU_OS_TOML}" ]; then
+        return 0
+    fi
+    if command -v findmnt >/dev/null 2>&1; then
+        local opts
+        opts="$(findmnt -no OPTIONS -T /usr 2>/dev/null || true)"
+        case ",${opts}," in
+            *,ro,*) return 0 ;;
+        esac
+    elif [ -r /proc/self/mounts ]; then
+        if awk '
+            $2 == "/usr" { found_usr = 1; usr_opts = $4 }
+            $2 == "/"    { root_opts = $4 }
+            END {
+                opts = found_usr ? usr_opts : root_opts
+                exit (("," opts ",") ~ /,ro,/) ? 0 : 1
+            }
+        ' /proc/self/mounts; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+require_mutable_system() {
+    local action="$1"
+    if is_immutable_system; then
+        echo "⚠️  偵測到不可變系統環境（Cedryu OS 或唯讀 /usr），已停用 '${action}' 指令。" >&2
+        echo "    請透過 Cedryu OS 系統模組管理器（cedryu-ctl）更新或管理 cedryu-type 模組。" >&2
+        exit 1
+    fi
+}
 
 ensure_cfg_dir() {
     mkdir -p "${CFG_DIR}"
@@ -43,7 +78,7 @@ cmd_gui() {
     elif command -v fcitx5-configtool >/dev/null 2>&1; then
         nohup fcitx5-configtool >/dev/null 2>&1 &
     else
-        echo "找不到 cedryu-settings，請重新執行 install.sh。" >&2
+        echo "找不到 cedryu-settings，請確認 Cedryu Type 已正確安裝。" >&2
         exit 1
     fi
 }
@@ -94,7 +129,7 @@ indices = [int(m.group(1)) for m in re.finditer(r"(?m)^\[Groups/0/Items/(\d+)\]\
 next_idx = (max(indices) + 1) if indices else 0
 block = f"\n[Groups/0/Items/{next_idx}]\nName=cedryu-type\nLayout=\n"
 
-order_match = re.search(r"(?m)^[GroupOrder]", text)
+order_match = re.search(r"(?m)^\[GroupOrder\]", text)
 if order_match:
     pos = order_match.start()
     updated = text[:pos].rstrip() + "\n" + block + "\n" + text[pos:]
@@ -152,9 +187,9 @@ cmd_words() {
 }
 
 cmd_reset_learning() {
-    rm -f "${CFG_DIR}/user_prefs.tsv" "${CFG_DIR}/user_words.tsv"
+    rm -f "${CFG_DIR}/user_prefs.tsv" "${CFG_DIR}/user_words.tsv" "${CFG_DIR}/user_phrases.tsv"
     reload_fcitx
-    echo "✅ 已重設 Tab 語言學習與個人英文詞彙紀錄。"
+    echo "✅ 已重設 Tab 語言學習、個人英文詞彙與短語紀錄。"
 }
 
 cmd_doctor() {
@@ -163,13 +198,21 @@ cmd_doctor() {
     libdir="$(pkg-config --variable=libdir Fcitx5Core 2>/dev/null || echo /usr/lib)"
     prefix="$(pkg-config --variable=prefix Fcitx5Core 2>/dev/null || echo /usr)"
 
-    if [ -f "${libdir}/fcitx5/cedryu_type.so" ] || [ -f "/usr/lib/x86_64-linux-gnu/fcitx5/cedryu_type.so" ] || [ -f "/usr/lib64/fcitx5/cedryu_type.so" ]; then
-        echo "✅ 核心模組已安裝"
-    else
-        echo "❌ 找不到 cedryu_type.so（請重新執行 install.sh）"
+    if is_immutable_system; then
+        echo "ℹ️  執行環境：不可變系統（Cedryu OS / 唯讀 /usr，由系統模組管理器維護）"
     fi
 
-    if [ -f "${prefix}/share/fcitx5/inputmethod/cedryu-type.conf" ]; then
+    if [ -f "${libdir}/fcitx5/cedryu_type.so" ] \
+        || [ -f "/usr/lib/fcitx5/cedryu_type.so" ] \
+        || [ -f "/usr/lib/x86_64-linux-gnu/fcitx5/cedryu_type.so" ] \
+        || [ -f "/usr/lib64/fcitx5/cedryu_type.so" ]; then
+        echo "✅ 核心模組已安裝"
+    else
+        echo "❌ 找不到 cedryu_type.so"
+    fi
+
+    if [ -f "${prefix}/share/fcitx5/inputmethod/cedryu-type.conf" ] \
+        || [ -f "/usr/share/fcitx5/inputmethod/cedryu-type.conf" ]; then
         echo "✅ 輸入法設定檔已安裝"
     else
         echo "❌ 找不到 cedryu-type.conf"
@@ -184,7 +227,7 @@ cmd_doctor() {
     if [ -f "${PROFILE_FILE}" ] && grep -q '^Name=cedryu-type$' "${PROFILE_FILE}"; then
         echo "✅ 已加入 Fcitx 5 輸入法清單（按 Ctrl + Space 切換）"
     else
-        echo "⚠️  尚未加入 Fcitx 5 清單（請執行：cedryu-ctl enable）"
+        echo "⚠️  尚未加入 Fcitx 5 清單（請執行：cedryu-type-ctl enable）"
     fi
 
     if [ -f "${CFG_DIR}/snippets.tsv" ]; then
@@ -200,16 +243,19 @@ cmd_doctor() {
 }
 
 cmd_update() {
+    require_mutable_system "update"
     echo "正在從 GitHub 取得最新版 Cedryu Type..."
     curl -fsSL "${RAW_INSTALL_URL}" | bash
 }
 
 cmd_uninstall() {
-    local prefix libdir icon_dir sudo_cmd=""
+    require_mutable_system "uninstall"
+    local prefix libdir icon_dir license_dir sudo_cmd=""
     [ "$(id -u)" -ne 0 ] && sudo_cmd="sudo"
     prefix="$(pkg-config --variable=prefix Fcitx5Core 2>/dev/null || echo /usr)"
     libdir="$(pkg-config --variable=libdir Fcitx5Core 2>/dev/null || echo /usr/lib)"
     icon_dir="${prefix}/share/icons/hicolor/scalable/apps"
+    license_dir="${prefix}/share/licenses/cedryu-type"
 
     ${sudo_cmd} rm -f \
         "${libdir}/fcitx5/cedryu_type.so" \
@@ -221,27 +267,51 @@ cmd_uninstall() {
         "${icon_dir}/fcitx-cedryu-type.svg" \
         "${icon_dir}/org.fcitx.Fcitx5.fcitx-cedryu-type.svg" \
         "${prefix}/share/applications/cedryu-type-settings.desktop" \
-        "${prefix}/bin/cedryu-ctl" \
+        "${prefix}/bin/cedryu-type-ctl" \
         "${prefix}/bin/cedryu-settings"
+    ${sudo_cmd} rm -rf "${license_dir}"
+
+    # 僅當 cedryu-ctl 是指向 cedryu-type-ctl 的相容軟連結時才移除，避免誤刪系統工具
+    if [ -L "${prefix}/bin/cedryu-ctl" ]; then
+        local target
+        target="$(readlink "${prefix}/bin/cedryu-ctl" 2>/dev/null || true)"
+        if [ "${target}" = "cedryu-type-ctl" ] || [ "${target}" = "${prefix}/bin/cedryu-type-ctl" ]; then
+            ${sudo_cmd} rm -f "${prefix}/bin/cedryu-ctl"
+        fi
+    fi
+
     restart_fcitx
     echo "✅ 已完整移除 Cedryu Type（個人設定保留於 ${CFG_DIR}）。"
 }
 
 show_menu() {
+    local immutable=0
+    if is_immutable_system; then
+        immutable=1
+    fi
+
     echo "=============================="
     echo "   Cedryu Type 管理與設定中心"
     echo "=============================="
-    echo " 1) 開啟圖形設定頁 (fcitx5-configtool)"
+    echo " 1) 開啟圖形設定視窗 (cedryu-settings)"
     echo " 2) 編輯自訂快捷詞庫 (snippets.tsv)"
     echo " 3) 編輯個人英文詞彙 (user_words.tsv)"
     echo " 4) 自動加入並啟用 Fcitx 5"
     echo " 5) 系統狀態與健康檢查"
     echo " 6) 重設個人學習紀錄"
-    echo " 7) 一鍵更新到最新版"
-    echo " 8) 完整移除 Cedryu Type"
-    echo " 0) 離開"
-    echo "------------------------------"
-    read -rp "請輸入選項 [0-8]: " choice
+    if [ "${immutable}" -eq 0 ]; then
+        echo " 7) 一鍵更新到最新版"
+        echo " 8) 完整移除 Cedryu Type"
+        echo " 0) 離開"
+        echo "------------------------------"
+        read -rp "請輸入選項 [0-8]: " choice
+    else
+        echo " 0) 離開"
+        echo "------------------------------"
+        echo "ℹ️  不可變系統模式：更新與移除請透過 Cedryu OS 系統模組管理器操作"
+        read -rp "請輸入選項 [0-6]: " choice
+    fi
+
     case "${choice}" in
         1) cmd_gui ;;
         2) cmd_snippets ;;
@@ -269,10 +339,15 @@ case "${1:-}" in
     update) cmd_update ;;
     uninstall) cmd_uninstall ;;
     -h|--help|help)
-        echo "用法：cedryu-ctl [gui|enable|snippets|words|doctor|reset-learning|update|uninstall]"
+        if is_immutable_system; then
+            echo "用法：cedryu-type-ctl [gui|enable|snippets|words|doctor|reset-learning]"
+            echo "（不可變系統環境下已停用 update / uninstall，請透過 Cedryu OS 系統模組管理器操作）"
+        else
+            echo "用法：cedryu-type-ctl [gui|enable|snippets|words|doctor|reset-learning|update|uninstall]"
+        fi
         ;;
     *)
-        echo "未知指令：$1（執行 cedryu-ctl --help 查看用法）" >&2
+        echo "未知指令：$1（執行 cedryu-type-ctl --help 查看用法）" >&2
         exit 1
         ;;
 esac

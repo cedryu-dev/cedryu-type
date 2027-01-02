@@ -23,9 +23,10 @@ if ! pkg-config --exists Fcitx5Core Fcitx5Config Fcitx5Utils chewing; then
     exit 1
 fi
 
-LIBDIR="$(pkg-config --variable=libdir Fcitx5Core)"
-PREFIX="$(pkg-config --variable=prefix Fcitx5Core)"
+LIBDIR="${LIBDIR:-$(pkg-config --variable=libdir Fcitx5Core)}"
+PREFIX="${PREFIX:-$(pkg-config --variable=prefix Fcitx5Core)}"
 ICON_DIR="${PREFIX}/share/icons/hicolor/scalable/apps"
+LICENSE_DIR="${PREFIX}/share/licenses/cedryu-type"
 
 if [ "${1:-}" = "--uninstall" ]; then
     ${SUDO} rm -f \
@@ -34,9 +35,18 @@ if [ "${1:-}" = "--uninstall" ]; then
         "${DESTDIR}${PREFIX}/share/fcitx5/inputmethod/cedryu-type.conf" \
         "${DESTDIR}${ICON_DIR}/fcitx-cedryu-type.svg" \
         "${DESTDIR}${ICON_DIR}/org.fcitx.Fcitx5.fcitx-cedryu-type.svg" \
-        "${DESTDIR}${PREFIX}/bin/cedryu-ctl" \
+        "${DESTDIR}${PREFIX}/bin/cedryu-type-ctl" \
         "${DESTDIR}${PREFIX}/bin/cedryu-settings" \
         "${DESTDIR}${PREFIX}/share/applications/cedryu-type-settings.desktop"
+    ${SUDO} rm -rf "${DESTDIR}${LICENSE_DIR}"
+
+    if [ -L "${DESTDIR}${PREFIX}/bin/cedryu-ctl" ]; then
+        target="$(readlink "${DESTDIR}${PREFIX}/bin/cedryu-ctl" 2>/dev/null || true)"
+        if [ "${target}" = "cedryu-type-ctl" ] || [ "${target}" = "${PREFIX}/bin/cedryu-type-ctl" ]; then
+            ${SUDO} rm -f "${DESTDIR}${PREFIX}/bin/cedryu-ctl"
+        fi
+    fi
+
     if [ -z "${DESTDIR}" ]; then
         command -v gtk-update-icon-cache >/dev/null 2>&1 && \
             ${SUDO} gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
@@ -63,9 +73,12 @@ ${SUDO} install -Dm644 data/cedryu_type.conf "${DESTDIR}${PREFIX}/share/fcitx5/a
 ${SUDO} install -Dm644 data/cedryu-type.conf "${DESTDIR}${PREFIX}/share/fcitx5/inputmethod/cedryu-type.conf"
 ${SUDO} install -Dm644 data/icons/fcitx-cedryu-type.svg "${DESTDIR}${ICON_DIR}/fcitx-cedryu-type.svg"
 ${SUDO} install -Dm644 data/icons/fcitx-cedryu-type.svg "${DESTDIR}${ICON_DIR}/org.fcitx.Fcitx5.fcitx-cedryu-type.svg"
-${SUDO} install -Dm755 bin/cedryu-ctl "${DESTDIR}${PREFIX}/bin/cedryu-ctl"
+${SUDO} install -Dm755 bin/cedryu-type-ctl "${DESTDIR}${PREFIX}/bin/cedryu-type-ctl"
 ${SUDO} install -Dm755 bin/cedryu-settings "${DESTDIR}${PREFIX}/bin/cedryu-settings"
 ${SUDO} install -Dm644 data/cedryu-type-settings.desktop "${DESTDIR}${PREFIX}/share/applications/cedryu-type-settings.desktop"
+${SUDO} install -Dm644 LICENSE "${DESTDIR}${LICENSE_DIR}/LICENSE"
+${SUDO} install -Dm644 THIRD_PARTY_NOTICES.md "${DESTDIR}${LICENSE_DIR}/THIRD_PARTY_NOTICES.md"
+${SUDO} install -Dm644 LICENSES/LGPL-2.1.txt "${DESTDIR}${LICENSE_DIR}/LGPL-2.1.txt"
 
 if [ -z "${DESTDIR}" ]; then
     command -v gtk-update-icon-cache >/dev/null 2>&1 && \
